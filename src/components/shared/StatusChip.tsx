@@ -35,7 +35,7 @@ export function StatusChip({ tone, label, className = '' }: StatusChipProps) {
   const { classes, Icon } = TONE_STYLES[tone];
   return (
     <span
-      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 ${classes} ${className}`}
+      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium max-w-full [overflow-wrap:anywhere] ${classes} ${className}`}
     >
       <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
       <span>{label}</span>

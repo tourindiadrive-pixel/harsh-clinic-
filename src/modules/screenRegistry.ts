@@ -1,4 +1,5 @@
-import { BranchId, UserRole } from '../types/domain';
+import { z } from 'zod';
+import { BranchId, PaymentAllocationMode, UserRole } from '../types/domain';
 
 export type ScreenLayoutMode = 'public' | 'workspace' | 'display';
 
@@ -420,7 +421,7 @@ export function normalizePathname(rawPath: string): string {
 export function matchRoutePath(rawPath: string): RouteMatchResult {
   const normalized = normalizePathname(rawPath);
 
-  const exact = SCREEN_REGISTRY.find((entry) => entry.routePattern === normalized);
+  const exact = SCREEN_REGISTRY.find((entry) => !entry.routePattern.includes(':') && entry.routePattern === normalized);
   if (exact) {
     return { entry: exact, params: {}, matchedExact: true };
   }
@@ -429,10 +430,14 @@ export function matchRoutePath(rawPath: string): RouteMatchResult {
   if (normalized.startsWith(bookingPrefix)) {
     const idSegment = normalized.slice(bookingPrefix.length);
     if (idSegment && !idSegment.includes('/')) {
+      let id: string;
+      try { id = decodeURIComponent(idSegment); }
+      catch { return { entry: SCREEN_REGISTRY[0], params: {}, matchedExact: false }; }
+      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id)) return { entry: SCREEN_REGISTRY[0], params: {}, matchedExact: false };
       const entry = SCREEN_REGISTRY.find((e) => e.id === 'SCR-PATIENT-BOOKING-DETAIL')!;
       return {
         entry,
-        params: { id: decodeURIComponent(idSegment) },
+        params: { id },
         matchedExact: true,
       };
     }
@@ -462,20 +467,16 @@ export function canAccessRoute(
   };
 }
 
-export interface PendingBookingIntent {
-  mode: 'APPOINTMENT' | 'DIAGNOSTIC_TEST';
-  branchId: BranchId;
-  itemId: string;
-  practitionerId: string;
-  datePrefix: string;
-  slotUtcIso: string;
-  familyMemberId: string;
-  familyMemberLabel: string;
-  rebookingConsent: boolean;
-  pendingBookingReference?: string | null;
-  returnPath: '/book' | '/checkout';
-  savedAtIso: string;
-}
+const draftId = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
+const draft = z.object({
+  mode: z.enum(['APPOINTMENT', 'DIAGNOSTIC_TEST']), branchId: z.enum(BranchId),
+  itemId: draftId, practitionerId: draftId, datePrefix: z.iso.date(), slotUtcIso: z.iso.datetime(),
+  familyMemberId: z.union([z.uuid(),z.string().regex(/^fam-(self|spouse|parent)$/)]), familyMemberLabel: z.string().max(100),
+  rebookingConsent: z.boolean(), pendingBookingReference: z.string().max(128).nullish(),
+  returnPath: z.enum(['/book','/checkout']), savedAtIso: z.iso.datetime(),
+  quotedPaise: z.int().positive().optional(), reconciliationRequired: z.boolean().optional(), requestKey: draftId.optional(), holdId: draftId.optional(), paymentMode: z.enum(PaymentAllocationMode).optional(), expiresAt: z.int().positive().optional(),
+}).refine(d => d.slotUtcIso.startsWith(d.datePrefix) && d.paymentMode !== PaymentAllocationMode.OFFLINE_AUTHORIZED_CASH);
+export type PendingBookingIntent = z.infer<typeof draft>;
 
 const PENDING_INTENT_STORAGE_KEY = 'precure_pending_booking_intent_v1';
 let memoryPendingIntent: PendingBookingIntent | null = null;
@@ -497,10 +498,10 @@ export function loadPendingBookingIntent(): PendingBookingIntent | null {
     if (typeof window !== 'undefined' && window.sessionStorage) {
       const raw = window.sessionStorage.getItem(PENDING_INTENT_STORAGE_KEY);
       if (!raw) return null;
-      const parsed = JSON.parse(raw) as PendingBookingIntent;
-      if (parsed && parsed.itemId && parsed.branchId && parsed.slotUtcIso) {
-        memoryPendingIntent = parsed;
-        return parsed;
+      const parsed = draft.safeParse(JSON.parse(raw));
+      if (parsed.success) {
+        memoryPendingIntent = parsed.data;
+        return parsed.data;
       }
     }
   } catch {
@@ -518,4 +519,15 @@ export function clearPendingBookingIntent(): void {
   } catch {
     // Ignore storage cleanup errors.
   }
+}
+
+// Preview roles intentionally have broader navigation than the local API.
+// Server-side branch grants and resource assignments are still required.
+export function connectedRouteAllowed(entry: ScreenRegistryEntry, role: UserRole) {
+  if (!entry.allowedRoles.includes(role)) return false;
+  if (entry.id === 'SCR-CHECKOUT' || entry.group === 'PATIENT') return role === UserRole.PATIENT;
+  if (entry.id === 'SCR-DOCTOR') return role === UserRole.DOCTOR;
+  if (entry.id === 'SCR-STAFF-QUEUE' || entry.layout === 'display')
+    return role === UserRole.STAFF || role === UserRole.ADMIN;
+  return !['/admin/settings', '/admin/architecture', '/admin/rules'].includes(entry.routePattern);
 }

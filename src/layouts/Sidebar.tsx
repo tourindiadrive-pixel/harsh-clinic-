@@ -21,6 +21,7 @@ import {
 import { PrecureLogo } from '../components/shared/PrecureLogo';
 import {
   canAccessRoute,
+  connectedRouteAllowed,
   SCREEN_REGISTRY,
   ScreenRegistryEntry,
 } from '../modules/screenRegistry';
@@ -77,6 +78,7 @@ export function Sidebar({
   );
 
   const renderRouteButton = (entry: ScreenRegistryEntry) => {
+    if (!roles.length && !connectedRouteAllowed(entry, activeRole.role)) return null;
     const Icon = ROUTE_ICONS[entry.id] ?? LayoutDashboard;
     const isActive =
       currentPath === entry.routePattern ||
@@ -182,6 +184,7 @@ export function Sidebar({
                 <button
                   key={branch.id}
                   type="button"
+                  disabled={!activeRole.canSwitchAllBranches && !isSelected}
                   onClick={() => onSelectBranchScope(branch.id)}
                   className={`w-full min-h-[40px] px-3 py-1.5 text-xs font-medium rounded-xl border transition-colors text-left ${
                     isSelected
@@ -198,7 +201,9 @@ export function Sidebar({
       </div>
 
       <div className="p-4 border-t border-[#E2DDD0] bg-[#F9F7F1]">
-        <label
+        {roles.length === 0 ? (
+          <button className="w-full p-3 font-semibold" onClick={() => onNavigate('/login')}>Session &amp; sign out</button>
+        ) : <><label
           htmlFor="role-preview-select"
           className="block text-xs font-semibold text-[#082447] mb-1.5"
         >
@@ -215,7 +220,7 @@ export function Sidebar({
               {r.label}
             </option>
           ))}
-        </select>
+        </select></>}
       </div>
     </aside>
   );

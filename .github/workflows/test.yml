@@ -1,0 +1,36 @@
+name: Application tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22.22.3
+          cache: npm
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.11'
+      - run: npm ci
+      - run: python -m venv .venv && .venv/bin/pip install -r requirements-local.txt
+      - name: Synthetic verification only (not release approval)
+        run: npm run verify:local
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: synthetic-test-results
+          path: |
+            test-results/local-evidence.json
+            test-results/results.json
+            test-results/backend.xml
+            test-results/load.json
+            test-results/restore.json
+            test-results/npm.cdx.json
+            test-results/python-packages.json
+          if-no-files-found: error
+          retention-days: 7

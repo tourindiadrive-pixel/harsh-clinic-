@@ -37,4 +37,4 @@
    - Never merge or deploy without explicit owner approval.
 
 ## 4. Tracker & Memory Maintenance
-10. **Update Memory & Execution Tracker:** After each verified implementation, update `docs/PROJECT_MEMORY.md` and `docs/EXECUTION_TRACKER.md` with exact verification evidence and active blockers.
+10. **Update Memory & Execution Tracker:** After every phase, including failed or blocked work, update `docs/08_TRACKER.md`, `docs/PROJECT_MEMORY.md` and `docs/EXECUTION_TRACKER.md` with the exact paths, revision, evidence, blockers and next actions required by `AGENTS.md`.

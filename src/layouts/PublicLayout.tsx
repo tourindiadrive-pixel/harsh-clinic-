@@ -1,3 +1,4 @@
+import { connected } from '../core/session';
 import { ReactNode } from 'react';
 import { Menu, X } from 'lucide-react';
 import { Button } from '../components/shared/Button';
@@ -46,7 +47,7 @@ export function PublicLayout({
       </a>
 
       <header className="sticky top-0 z-40 h-16 bg-white/95 backdrop-blur-sm border-b border-[#E2DDD0]">
-        <div className="max-w-[1280px] mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-8">
+        <div className="max-w-[1280px] mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-2 lg:gap-8">
           {/* Zone 1: Single clean wordmark */}
           <button
             type="button"
@@ -59,7 +60,7 @@ export function PublicLayout({
 
           {/* Zone 2: 5 concise single-line text nav links */}
           <nav
-            className="hidden md:flex items-center gap-6 text-sm font-medium text-[#334E68]"
+            className="hidden lg:flex items-center gap-6 text-sm font-medium text-[#334E68]"
             aria-label="Public website navigation"
           >
             {PUBLIC_NAV_LINKS.map((link) => {
@@ -85,7 +86,7 @@ export function PublicLayout({
             <Button
               variant="primary"
               onClick={() => handleNavClick('/login')}
-              className="hidden md:inline-flex min-h-[40px] px-4 py-2 text-xs sm:text-sm"
+              className="max-lg:hidden lg:inline-flex min-h-[40px] px-4 py-2 text-xs sm:text-sm"
             >
               Sign In / Portal
             </Button>
@@ -96,7 +97,7 @@ export function PublicLayout({
               aria-expanded={isMobileNavOpen}
               aria-controls="public-mobile-drawer"
               aria-label={isMobileNavOpen ? 'Close navigation menu' : 'Open navigation menu'}
-              className="md:hidden inline-flex items-center justify-center min-h-[44px] min-w-[44px] rounded-xl border border-[#E2DDD0] bg-white text-[#082447] hover:bg-[#F3EFE4]"
+              className="lg:hidden inline-flex items-center justify-center min-h-[44px] min-w-[44px] rounded-xl border border-[#E2DDD0] bg-white text-[#082447] hover:bg-[#F3EFE4]"
             >
               {isMobileNavOpen ? (
                 <X className="w-5 h-5" aria-hidden="true" />
@@ -110,7 +111,7 @@ export function PublicLayout({
         {isMobileNavOpen && (
           <div
             id="public-mobile-drawer"
-            className="md:hidden fixed inset-x-0 top-16 bottom-0 z-50 bg-white border-t border-[#E2DDD0] p-5 flex flex-col justify-between overflow-y-auto"
+            className="lg:hidden fixed inset-x-0 top-16 h-[calc(100dvh-4rem)] z-50 bg-white border-t border-[#E2DDD0] p-5 flex flex-col justify-between overflow-y-auto"
           >
             <nav className="space-y-1" aria-label="Mobile navigation">
               <button
@@ -158,7 +159,7 @@ export function PublicLayout({
                   onOpenBooking('DIAGNOSTIC_TEST');
                 }}
               >
-                Quick Book Lab Test
+                {connected ? 'Browse tests & services' : 'Quick Book Lab Test'}
               </Button>
               <Button
                 variant="outline"
@@ -176,7 +177,9 @@ export function PublicLayout({
         {children}
       </main>
 
-      <footer className="bg-[#082447] text-white border-t border-[#C99A38]/40">
+      {connected ? <footer className="bg-[#082447] text-white px-6 py-6 text-center">
+        <button className="underline" onClick={()=>handleNavClick('/support')}>Contact the clinic</button>
+      </footer> : <footer className="bg-[#082447] text-white border-t border-[#C99A38]/40">
         <div className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 py-12 space-y-10">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
             <div className="space-y-3">
@@ -248,7 +251,7 @@ export function PublicLayout({
             </div>
           </div>
         </div>
-      </footer>
+      </footer>}
     </div>
   );
 }

@@ -11,6 +11,7 @@ import {
   ShieldCheck,
   Users,
 } from 'lucide-react';
+import { useOperationKey } from '../core/useOperationKey';
 import { apiClient } from '../api/apiClient';
 import { Button } from '../components/shared/Button';
 import { ScreenStateShell } from '../components/shared/ScreenStateShell';
@@ -18,7 +19,7 @@ import { StatusChip } from '../components/shared/StatusChip';
 import { TableCard } from '../components/shared/TableCard';
 import { canExportCsv, ROLE_DEFINITIONS } from '../core/auth';
 import { FEATURE_FLAGS } from '../core/config';
-import { AppStructuredError, createCorrelationId } from '../core/errors';
+import { AppStructuredError, buildSafeCsv, createCorrelationId } from '../core/errors';
 import { CIRCUIT_BREAKER_DEFAULTS } from '../modules/apiContracts';
 import {
   CENTRAL_CATALOGUE_ITEMS,
@@ -120,12 +121,12 @@ export function AdminSuiteScreen({
   const [crmSearch, setCrmSearch] = useState('');
   const [campaignTitle, setCampaignTitle] = useState('Seasonal Preventive Nutrition Check');
   const [includeOptOutLink, setIncludeOptOutLink] = useState(true);
-  const [posPatientRef, setPosPatientRef] = useState(SYNTHETIC_CRM_PATIENTS[0].ref);
+  const [posPatientRef, setPosPatientRef] = useState(SYNTHETIC_CRM_PATIENTS.find(p => p.branch === activeBranchScope)?.ref ?? SYNTHETIC_CRM_PATIENTS[0].ref);
   const [posBranchId, setPosBranchId] = useState<BranchId>(
     activeBranchScope === 'ALL' ? BranchId.VAISHALI_NAGAR : activeBranchScope
   );
   const [posLines, setPosLines] = useState<string[]>(['LAB-CBC-03', 'SRV-DIET-01']);
-  const [posCashPaise, setPosCashPaise] = useState(10_000);
+  const [cashInput, setCashInput] = useState('10000');
   const [incentiveClinicalTest, setIncentiveClinicalTest] = useState(false);
 
   const [branchSettings, setBranchSettings] = useState<VersionedBranchSettings>({
@@ -153,14 +154,26 @@ export function AdminSuiteScreen({
     activeRole.role
   );
 
+  const visibleClients = SYNTHETIC_CRM_PATIENTS.filter(
+    (p) => (activeBranchScope === 'ALL' || p.branch === activeBranchScope) &&
+      p.ref.toLowerCase().includes(crmSearch.trim().toLowerCase())
+  );
+
   const handleSafeCsvDownload = () => {
+    if (!canExportCsv(activeRole.role) || !route.allowedRoles.includes(activeRole.role)) return;
     setGatewayError(null);
     setVerifiedSuccess(null);
     setInfoNotice(null);
-    const res = apiClient.exportSafeSyntheticLedgerCsv(
-      activeBranchScope,
-      activeRole.role
-    );
+    const res = subView === 'crm'
+      ? {
+          ok: true as const,
+          correlationId: createCorrelationId('crm_csv'),
+          data: buildSafeCsv(
+            ['ClientRef', 'BranchID', 'Visits', 'NetSpendINR', 'VIP'],
+            visibleClients.map((p) => [p.ref, p.branch, p.visits, formatInrFromPaise(p.netSpendPaise), p.vipFlag])
+          ),
+        }
+      : apiClient.exportSafeSyntheticLedgerCsv(activeBranchScope, activeRole.role);
     if (!res.ok) {
       setGatewayError(res.error);
       return;
@@ -179,10 +192,12 @@ export function AdminSuiteScreen({
     );
   };
 
+  const adminKey = useOperationKey('admin');
   const handleDispatchBackendMutation = async (
     path: string,
     idemPrefix: string,
-    confirmedLabel = 'Operation confirmed and persisted by backend.'
+    confirmedLabel = 'Request received. Verify the outcome before retrying.',
+    payload?: Record<string, unknown>
   ) => {
     setGatewayError(null);
     setVerifiedSuccess(null);
@@ -191,7 +206,9 @@ export function AdminSuiteScreen({
     try {
       const res = await apiClient.requestWithTimeout(path, {
         method: 'POST',
-        idempotencyKey: createCorrelationId(idemPrefix),
+        idempotencyKey: adminKey({path, idemPrefix, payload, posBranchId}),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload ?? { branchId: posBranchId }),
       });
       if (!res.ok) {
         setGatewayError(res.error);
@@ -211,7 +228,12 @@ export function AdminSuiteScreen({
     (sum, item) => sum + (item.pricePaise ?? 0),
     0
   );
-  const posSplitPgPaise = Math.max(0, posKnownTotalPaise - posCashPaise);
+  const parsedCash = Number(cashInput);
+  const validCash = /^\d+$/.test(cashInput) && Number.isSafeInteger(parsedCash) && parsedCash <= posKnownTotalPaise;
+  const fullyPriced = posSelectedItems.every(item => item.pricePaise !== null);
+  const branchValid = posSelectedItems.every(item => item.branches.includes(posBranchId));
+  const posCashPaise = validCash ? parsedCash : 0;
+  const posSplitPgPaise = posKnownTotalPaise - posCashPaise;
 
   const taxGate = evaluateTaxConfiguration({
     accountantApproved: false,
@@ -387,12 +409,7 @@ export function AdminSuiteScreen({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 text-xs">
-                {SYNTHETIC_CRM_PATIENTS.filter(
-                  (p) =>
-                    (activeBranchScope === 'ALL' || p.branch === activeBranchScope) &&
-                    (!crmSearch.trim() ||
-                      p.ref.toLowerCase().includes(crmSearch.trim().toLowerCase()))
-                ).map((p) => (
+                {visibleClients.map((p) => (
                   <tr key={p.ref} className="hover:bg-slate-50/70">
                     <td className="py-3 px-6 font-mono text-[#082447]">{p.ref}</td>
                     <td className="py-3 px-4">
@@ -492,9 +509,10 @@ export function AdminSuiteScreen({
             <div className="flex flex-wrap gap-3">
               <Button
                 variant="primary"
-                disabled={isSubmitting || consentedAudience.length === 0}
+                disabled={isSubmitting || !campaignTitle.trim() || !FEATURE_FLAGS.brevoNotifications.enabled || consentedAudience.length === 0}
+                title="Requires a configured notification service, a subject and an opted-in audience"
                 onClick={() =>
-                  handleDispatchBackendMutation('/api/v1/admin/campaigns/approve', 'camp')
+                  handleDispatchBackendMutation('/api/v1/admin/campaigns/approve', 'camp', 'Campaign approval request accepted.', { subject: campaignTitle.trim(), branchScope: activeBranchScope, includeOptOutLink })
                 }
               >
                 <span>Approve &amp; Queue Brevo Delivery</span>
@@ -529,7 +547,7 @@ export function AdminSuiteScreen({
                     onChange={(e) => setPosPatientRef(e.target.value)}
                     className="w-full min-h-[42px] rounded-xl border border-[#D8D0BE] bg-[#F9F7F1] px-3 py-1.5 font-mono text-[#082447]"
                   >
-                    {SYNTHETIC_CRM_PATIENTS.map((p) => (
+                    {SYNTHETIC_CRM_PATIENTS.filter(p => activeBranchScope === "ALL" || p.branch === activeBranchScope).map((p) => (
                       <option key={p.ref} value={p.ref}>
                         {p.ref} ({p.visits} visits)
                       </option>
@@ -545,6 +563,7 @@ export function AdminSuiteScreen({
                   </label>
                   <select
                     id="pos-branch-select"
+                    disabled={!activeRole.canSwitchAllBranches}
                     value={posBranchId}
                     onChange={(e) => setPosBranchId(e.target.value as BranchId)}
                     className="w-full min-h-[42px] rounded-xl border border-[#D8D0BE] bg-[#F9F7F1] px-3 py-1.5 text-[#082447]"
@@ -567,11 +586,11 @@ export function AdminSuiteScreen({
                     }
                   }}
                   value=""
-                  className="min-h-[42px] rounded-xl border border-[#D8D0BE] bg-[#F9F7F1] px-3 py-1.5 text-xs text-[#082447]"
+                  className="max-w-full min-h-[42px] rounded-xl border border-[#D8D0BE] bg-[#F9F7F1] px-3 py-1.5 text-xs text-[#082447]"
                 >
                   <option value="">+ Add Service / Package from Central Catalogue</option>
                   {catalogueItems
-                    .filter((i) => i.availabilityStatus !== 'UNVERIFIED_AVAILABILITY')
+                    .filter((i) => i.branches.includes(posBranchId) && i.availabilityStatus !== 'UNVERIFIED_AVAILABILITY')
                     .map((i) => (
                       <option key={i.id} value={i.id}>
                         {i.title} ({formatCataloguePrice(i.pricePaise)})
@@ -584,7 +603,7 @@ export function AdminSuiteScreen({
                 {posSelectedItems.map((item) => (
                   <div
                     key={item.id}
-                    className="p-3.5 flex items-center justify-between gap-3 text-xs"
+                    className="p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
                   >
                     <div>
                       <div className="font-semibold text-[#082447]">{item.title}</div>
@@ -623,9 +642,10 @@ export function AdminSuiteScreen({
                     type="number"
                     min={0}
                     max={posKnownTotalPaise}
-                    step={100}
-                    value={posCashPaise}
-                    onChange={(e) => setPosCashPaise(Number(e.target.value))}
+                    step={1}
+                    value={cashInput}
+                    aria-invalid={!validCash}
+                    onChange={(e) => setCashInput(e.target.value)}
                     className="w-full min-h-[40px] rounded-xl border border-[#D8D0BE] bg-[#F9F7F1] px-3 py-1.5 font-mono text-[#082447]"
                   />
                 </div>
@@ -644,6 +664,9 @@ export function AdminSuiteScreen({
               <h3 className="text-base font-bold text-[#082447]">
                 Split Tender &amp; Register Summary
               </h3>
+              {!validCash && <p role="alert">Enter whole paise between zero and the known catalogue sum.</p>}
+              {!branchValid && <p role="status">Remove items not available at the selected branch.</p>}
+              {!fullyPriced && <p role="status">Confirm all catalogue prices before recording payment.</p>}
               <div className="rounded-xl border border-[#E2DDD0] bg-[#F9F7F1] p-4 space-y-2 font-mono">
                 <div className="flex justify-between">
                   <span>Known Catalogue Sum</span>
@@ -651,11 +674,11 @@ export function AdminSuiteScreen({
                 </div>
                 <div className="flex justify-between">
                   <span>Cash Tender</span>
-                  <span>{formatInrFromPaise(posCashPaise)}</span>
+                  <span>{validCash ? formatInrFromPaise(posCashPaise) : 'Invalid tender'}</span>
                 </div>
                 <div className="flex justify-between font-bold text-[#082447] pt-2 border-t border-[#E2DDD0]">
                   <span>Cashfree PG Remainder</span>
-                  <span>{formatInrFromPaise(posSplitPgPaise)}</span>
+                  <span>{validCash && fullyPriced ? formatInrFromPaise(posSplitPgPaise) : 'Not calculated'}</span>
                 </div>
               </div>
 
@@ -663,12 +686,14 @@ export function AdminSuiteScreen({
                 <Button
                   variant="primary"
                   className="w-full"
-                  disabled={isSubmitting || posSelectedItems.length === 0}
+                  disabled={isSubmitting || !validCash || !fullyPriced || !branchValid || posSelectedItems.length === 0 || !taxGate.allowed || !FEATURE_FLAGS.cashfreeCheckout.enabled}
+                  title="Requires confirmed prices, approved tax settings and a connected checkout"
                   onClick={() =>
                     handleDispatchBackendMutation(
                       '/api/v1/pos/settle',
                       'pos_settle',
-                      'Payment recorded and separate invoice/receipt issued'
+                      'Split tender request accepted.',
+                      { branchId: posBranchId, patientRef: posPatientRef, itemIds: posLines, cashPaise: posCashPaise, onlinePaise: posSplitPgPaise }
                     )
                   }
                 >
@@ -683,7 +708,7 @@ export function AdminSuiteScreen({
                     handleDispatchBackendMutation(
                       '/api/v1/pos/registers/close',
                       'pos_close',
-                      'POS shift register closed and reconciled'
+                      'Register close requested. Verify the shift ledger before treating it as reconciled.'
                     )
                   }
                 >
@@ -739,7 +764,8 @@ export function AdminSuiteScreen({
                   </div>
                   <Button
                     variant="outline"
-                    disabled={isSubmitting}
+                    disabled={isSubmitting || !taxGate.allowed}
+                    title="Credit notes require a verified invoice and tax settings"
                     onClick={() =>
                       handleDispatchBackendMutation(
                         `/api/v1/invoices/${ord.id}/credit-note`,
@@ -771,7 +797,8 @@ export function AdminSuiteScreen({
                   </div>
                   <Button
                     variant="outline"
-                    disabled={isSubmitting}
+                    disabled={isSubmitting || !taxGate.allowed}
+                    title="Credit notes require a verified invoice and tax settings"
                     onClick={() =>
                       handleDispatchBackendMutation(
                         `/api/v1/invoices/${apt.id}/credit-note`,

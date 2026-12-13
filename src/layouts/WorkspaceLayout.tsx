@@ -1,3 +1,4 @@
+import { useDialog } from '../components/shared/useDialog';
 import { ReactNode, useEffect, useState } from 'react';
 import { WifiOff } from 'lucide-react';
 import { ScreenRegistryEntry } from '../modules/screenRegistry';
@@ -46,6 +47,7 @@ export function WorkspaceLayout({
     };
   }, []);
 
+  const dialogRef = useDialog(isMobileDrawerOpen, () => setIsMobileDrawerOpen(false));
   const handleNavigateAndClose = (path: string) => {
     onNavigate(path);
     setIsMobileDrawerOpen(false);
@@ -69,7 +71,7 @@ export function WorkspaceLayout({
       {isMobileDrawerOpen && (
         <div
           className="lg:hidden fixed inset-0 z-50 flex bg-[#082447]/55"
-          role="dialog"
+          ref={dialogRef} role="dialog"
           aria-modal="true"
           aria-label="Workspace navigation drawer"
         >

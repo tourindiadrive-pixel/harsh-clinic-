@@ -314,7 +314,7 @@ CREATE TABLE IF NOT EXISTS invoices (
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS patient_reviews (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    appointment_id UUID NOT NULL REFERENCES appointments(id) ON DELETE UNIQUE,
+    appointment_id UUID NOT NULL UNIQUE REFERENCES appointments(id) ON DELETE RESTRICT,
     patient_id UUID NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
     rating INT NOT NULL CHECK (rating >= 1 AND rating <= 5),
     comment TEXT,

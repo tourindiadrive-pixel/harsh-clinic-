@@ -117,8 +117,7 @@ export const TARGET_SERVER_ENV_CONTRACT: readonly ServerEnvRequirement[] = [
 
 function getSafeMetaEnv(): Record<string, unknown> {
   try {
-    const meta = import.meta as unknown as { env?: Record<string, unknown> };
-    return meta?.env ?? {};
+    return import.meta.env ?? {};
   } catch {
     return {};
   }
@@ -133,7 +132,7 @@ function parseAppEnv(raw: unknown): { value: AppEnvironment; issue: string | nul
   }
   return {
     value: 'development',
-    issue: `Invalid VITE_APP_ENV "${String(raw)}"; defaulted fail-safe to development.`,
+    issue: 'Invalid VITE_APP_ENV; backend disabled.',
   };
 }
 
@@ -144,9 +143,13 @@ function parseFastApiUrl(raw: unknown): { url: string | null; issue: string | nu
       issue: 'VITE_FASTAPI_BASE_URL is unconfigured; backend-dependent actions fail closed.',
     };
   }
+  if (raw === '/local-api') return { url: raw, issue: null };
   const trimmed = raw.trim().replace(/\/+$/, '');
   try {
     const parsed = new URL(trimmed);
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+      return { url: null, issue: 'The API base cannot include credentials, query or fragment.' };
+    }
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
       return {
         url: null,
@@ -172,6 +175,9 @@ export function validateClientRuntimeConfig(
 
   const urlCheck = parseFastApiUrl(rawEnv.VITE_FASTAPI_BASE_URL);
   if (urlCheck.issue) issues.push(urlCheck.issue);
+  if (envCheck.value !== 'development' && urlCheck.url && !urlCheck.url.startsWith('https://')) {
+    issues.push('Staging and production cannot use an insecure or local API.');
+  }
 
   for (const key of Object.keys(rawEnv)) {
     if (
@@ -184,8 +190,8 @@ export function validateClientRuntimeConfig(
 
   return {
     appEnv: envCheck.value,
-    fastApiBaseUrl: urlCheck.url,
-    backendConfigured: urlCheck.url !== null,
+    fastApiBaseUrl: issues.length ? null : urlCheck.url,
+    backendConfigured: issues.length === 0 && urlCheck.url !== null,
     businessTimezone: 'Asia/Kolkata',
     currencyCode: 'INR',
     httpConnectTimeoutMs: 3000,
@@ -202,7 +208,8 @@ export function evaluateFeatureFlags(
   config: ClientRuntimeConfig = CLIENT_RUNTIME_CONFIG,
   rawEnv: Record<string, unknown> = getSafeMetaEnv()
 ): Record<FeatureFlagKey, FeatureFlagDecision> {
-  const backendReady = config.backendConfigured;
+  // A local integration run is never authorization to enable external providers.
+  const backendReady = config.backendConfigured && config.fastApiBaseUrl !== '/local-api';
 
   const evaluate = (
     key: FeatureFlagKey,
@@ -219,22 +226,11 @@ export function evaluateFeatureFlags(
         envVarName,
       };
     }
-    if (!parseStrictTrueFlag(rawEnv[envVarName])) {
-      return {
-        key,
-        label,
-        enabled: false,
-        reason: unconfiguredReason,
-        envVarName,
-      };
+    if (key === 'aiToolGateway' || parseStrictTrueFlag(rawEnv[envVarName])) {
+      return { key, label, enabled: false, reason: 'PENDING_OWNER_APPROVAL', envVarName };
     }
-    return {
-      key,
-      label,
-      enabled: true,
-      reason: 'ENABLED',
-      envVarName,
-    };
+    // Public build variables express requests, not server or owner approval.
+    return { key, label, enabled: false, reason: unconfiguredReason, envVarName };
   };
 
   return {

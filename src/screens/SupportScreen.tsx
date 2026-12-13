@@ -4,7 +4,8 @@ import { apiClient } from '../api/apiClient';
 import { Button } from '../components/shared/Button';
 import { ScreenStateShell } from '../components/shared/ScreenStateShell';
 import { StatusChip } from '../components/shared/StatusChip';
-import { AppStructuredError, createCorrelationId } from '../core/errors';
+import { useOperationKey } from '../core/useOperationKey';
+import { AppStructuredError } from '../core/errors';
 import { buildClinicWhatsAppHref, validateContactInquiry } from '../modules/centralCatalogue';
 import { BRANCH_DEFINITIONS, ORGANIZATION_PROFILE } from '../modules/moduleRegistry';
 import { ScreenRegistryEntry } from '../modules/screenRegistry';
@@ -42,6 +43,7 @@ export function SupportScreen({
   const [verifiedInquirySuccess, setVerifiedInquirySuccess] = useState<string | null>(
     null
   );
+  const inquiryKey = useOperationKey('sup_inq');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const handleSubmitInquiry = async (e: React.FormEvent) => {
@@ -66,7 +68,7 @@ export function SupportScreen({
       const res = await apiClient.requestWithTimeout('/api/v1/support/inquiries', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        idempotencyKey: createCorrelationId('sup_inq'),
+        idempotencyKey: inquiryKey({ fullName, phone, branchId, topic, message, consentToContact }),
         body: JSON.stringify({
           fullName: fullName.trim(),
           phone,
@@ -80,7 +82,7 @@ export function SupportScreen({
         setGatewayError(res.error);
       } else {
         setVerifiedInquirySuccess(
-          `Support inquiry durably persisted (${res.correlationId}) and assigned to human desk.`
+          `Support inquiry received (${res.correlationId}). Delivery and desk assignment are not yet confirmed.`
         );
       }
     } finally {

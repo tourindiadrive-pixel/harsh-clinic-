@@ -1,7 +1,4 @@
-import {
-  PolicyEvaluationResult,
-  validateHoldConfirmation,
-} from './policyEngine';
+import { PolicyEvaluationResult, validateHoldConfirmation } from './policyEngine';
 import { assertIntegerPaise, isValidOrLegacyPaymentReference, PaiseAmount } from './sharedPolicies';
 
 export type SevenScenarioId = 'R1' | 'R2' | 'R3' | 'R4' | 'R5' | 'R6' | 'R7';
@@ -19,7 +16,8 @@ export const SEVEN_SCENARIO_SAFEGUARDS: readonly SevenScenarioAuditRow[] = [
   {
     id: 'R1',
     scenario: 'Payment failed, pending, or abandoned checkout',
-    prototypeSafeguardPath: 'src/modules/safeguards.ts (mapCashfreeWebhookEvent, evaluateCheckoutAttemptRetry)',
+    prototypeSafeguardPath:
+      'src/modules/safeguards.ts (mapCashfreeWebhookEvent, evaluateCheckoutAttemptRetry)',
     targetProductionControl:
       'Signed Cashfree webhook inbox + server polling reconciliation + same logical attempt retry; expired holds never overbook.',
     verificationStatus: 'PROTOTYPE_UNIT_VERIFIED_PROD_NOT_VERIFIED',
@@ -82,7 +80,8 @@ export const SEVEN_SCENARIO_SAFEGUARDS: readonly SevenScenarioAuditRow[] = [
     targetProductionControl:
       '5-role & PostgreSQL RLS isolation, allowlisted CORS, SSRF/XSS/SQLi controls, rate limiting, Cashfree HMAC verification, short-TTL private PDFs, SBOM/secret scan.',
     verificationStatus: 'PROTOTYPE_UNIT_VERIFIED_PROD_NOT_VERIFIED',
-    unsupportedInSandbox: 'PostgreSQL RLS enforcement, automated CI dependency/SBOM pipeline, backup/restore drill.',
+    unsupportedInSandbox:
+      'PostgreSQL RLS enforcement, automated CI dependency/SBOM pipeline, backup/restore drill.',
   },
 ];
 
@@ -97,7 +96,7 @@ export type NormalizedCashfreeDomainEvent =
   | {
       kind: 'REFUND_STATUS_UPDATE';
       providerEventType: string;
-      refundStatus: 'SUCCESS' | 'PENDING' | 'CANCELLED' | 'ONHOLD';
+      refundStatus: 'SUCCESS' | 'PENDING' | 'CANCELLED' | 'ONHOLD' | 'FAILED';
     };
 
 const ASSUMED_UNVERIFIED_EVENTS = new Set(['refund.processed', 'refund.failed', 'payment.captured']);
@@ -154,6 +153,7 @@ export function mapCashfreeWebhookEvent(params: {
       status === 'SUCCESS' ||
       status === 'PENDING' ||
       status === 'CANCELLED' ||
+      status === 'FAILED' ||
       status === 'ONHOLD'
     ) {
       return {
@@ -170,7 +170,8 @@ export function mapCashfreeWebhookEvent(params: {
     return {
       allowed: false,
       code: 'UNKNOWN_REFUND_STATUS',
-      reason: 'REFUND_STATUS_WEBHOOK requires a verified Cashfree refund_status (SUCCESS/PENDING/CANCELLED/ONHOLD).',
+      reason:
+        'REFUND_STATUS_WEBHOOK requires a verified Cashfree refund_status (SUCCESS/PENDING/CANCELLED/ONHOLD/FAILED).',
     };
   }
 
@@ -187,7 +188,10 @@ export function evaluateCheckoutAttemptRetry(params: {
   holdExpiresAtUtc: string;
   retryRequestedAtUtc: string;
   remainingWindowCapacity: number;
-}): PolicyEvaluationResult<{ reusePaymentReference: string; createNewOrder: false }> {
+}): PolicyEvaluationResult<{
+  reusePaymentReference: string;
+  createNewOrder: false;
+}> {
   if (!isValidOrLegacyPaymentReference(params.paymentReference)) {
     return {
       allowed: false,
@@ -218,7 +222,10 @@ export function evaluateCheckoutAttemptRetry(params: {
     allowed: true,
     code: 'RETRY_SAME_LOGICAL_ATTEMPT',
     reason: 'Retrying checkout on the same logical attempt without creating a duplicate booking or payment.',
-    data: { reusePaymentReference: params.paymentReference, createNewOrder: false },
+    data: {
+      reusePaymentReference: params.paymentReference,
+      createNewOrder: false,
+    },
   };
 }
 
@@ -227,11 +234,7 @@ export function evaluateCheckoutAttemptRetry(params: {
 // -----------------------------------------------------------------------------
 
 export type RefundLedgerState =
-  | 'NONE'
-  | 'INITIATED'
-  | 'AWAITING_PAYOUT_DETAILS'
-  | 'REFUNDED'
-  | 'REFUND_FAILED_RECONCILE';
+  'NONE' | 'INITIATED' | 'AWAITING_PAYOUT_DETAILS' | 'REFUNDED' | 'REFUND_FAILED_RECONCILE';
 
 export interface RefundReconciliationOutcome {
   nextState: RefundLedgerState;
@@ -247,7 +250,7 @@ export function reconcileRefundWebhookEvent(params: {
   paidPaise: PaiseAmount;
   alreadyRefundedPaise: PaiseAmount;
   attemptAmountPaise: PaiseAmount;
-  providerRefundStatus: 'SUCCESS' | 'PENDING' | 'CANCELLED' | 'ONHOLD';
+  providerRefundStatus: 'SUCCESS' | 'PENDING' | 'CANCELLED' | 'ONHOLD' | 'FAILED';
 }): PolicyEvaluationResult<RefundReconciliationOutcome> {
   const paid = assertIntegerPaise(params.paidPaise, 'paidPaise');
   const refundedSoFar = assertIntegerPaise(params.alreadyRefundedPaise, 'alreadyRefundedPaise');
@@ -267,10 +270,18 @@ export function reconcileRefundWebhookEvent(params: {
     };
   }
 
-  // Out-of-order protection: non-terminal PENDING/ONHOLD never downgrades terminal REFUNDED or FAILED
+  if (params.currentState === 'NONE' || params.currentState === 'AWAITING_PAYOUT_DETAILS' || !attemptAmount) {
+    return {
+      allowed: false,
+      code: 'INVALID_REFUND_ATTEMPT',
+      reason: 'No matching initiated refund.',
+    };
+  }
+
+  // State is per attempt. A second event ID cannot post the same refund twice.
   if (
-    (params.currentState === 'REFUNDED' || params.currentState === 'REFUND_FAILED_RECONCILE') &&
-    (params.providerRefundStatus === 'PENDING' || params.providerRefundStatus === 'ONHOLD')
+    params.currentState === 'REFUNDED' ||
+    (params.currentState === 'REFUND_FAILED_RECONCILE' && params.providerRefundStatus !== 'SUCCESS')
   ) {
     return {
       allowed: true,
@@ -307,7 +318,7 @@ export function reconcileRefundWebhookEvent(params: {
     };
   }
 
-  if (params.providerRefundStatus === 'CANCELLED') {
+  if (params.providerRefundStatus === 'CANCELLED' || params.providerRefundStatus === 'FAILED') {
     return {
       allowed: true,
       code: 'REFUND_FAILED_LEDGER_PRESERVED',
@@ -326,7 +337,7 @@ export function reconcileRefundWebhookEvent(params: {
     code: 'REFUND_PENDING_RECONCILIATION',
     reason: `Refund remains in progress (${params.providerRefundStatus}).`,
     data: {
-      nextState: params.currentState === 'NONE' ? 'INITIATED' : params.currentState,
+      nextState: params.currentState,
       refundedLedgerPaise: refundedSoFar,
       remainingRefundablePaise: Math.max(0, paid - refundedSoFar),
       idempotentNoOp: false,
@@ -345,7 +356,10 @@ export function allocateSlotAndStockAtomically(params: {
   hasUniqueSlotConflict: boolean;
   currentStockCount: number;
   requestedStockUnits: number;
-}): PolicyEvaluationResult<{ nextSlotCapacity: number; nextStockCount: number }> {
+}): PolicyEvaluationResult<{
+  nextSlotCapacity: number;
+  nextStockCount: number;
+}> {
   if (params.externalHttpInsideTransaction) {
     return {
       allowed: false,
@@ -414,7 +428,10 @@ export function claimOrRecoverWorkerLease(params: {
   nowUtc: string;
   attemptCount: number;
   maxRetries: number;
-}): PolicyEvaluationResult<{ nextStatus: 'IN_PROGRESS' | 'DEAD_LETTERED'; recoveredFromCrash: boolean }> {
+}): PolicyEvaluationResult<{
+  nextStatus: 'IN_PROGRESS' | 'DEAD_LETTERED';
+  recoveredFromCrash: boolean;
+}> {
   if (params.jobStatus === 'COMPLETED' || params.jobStatus === 'DEAD_LETTERED') {
     return {
       allowed: false,
@@ -425,7 +442,11 @@ export function claimOrRecoverWorkerLease(params: {
 
   const nowMs = Date.parse(params.nowUtc);
   if (Number.isNaN(nowMs)) {
-    return { allowed: false, code: 'INVALID_TIMESTAMP', reason: 'Invalid worker clock timestamp.' };
+    return {
+      allowed: false,
+      code: 'INVALID_TIMESTAMP',
+      reason: 'Invalid worker clock timestamp.',
+    };
   }
 
   if (params.jobStatus === 'IN_PROGRESS') {
@@ -472,6 +493,7 @@ export function claimOrRecoverWorkerLease(params: {
 export async function executeCoreFlowWithAsyncNotification<T>(params: {
   commitCoreMutation: () => Promise<T>;
   enqueueNotificationOutbox: (coreResult: T) => Promise<{ eventKey: string }>;
+  /** @deprecated Ignored. Dispatch is worker-only, never inline. */
   dispatchNotificationInlineBestEffort?: () => Promise<void>;
 }): Promise<{
   coreCommitted: true;
@@ -482,21 +504,10 @@ export async function executeCoreFlowWithAsyncNotification<T>(params: {
   const coreResult = await params.commitCoreMutation();
   const outbox = await params.enqueueNotificationOutbox(coreResult);
 
-  let deferred = false;
-  if (params.dispatchNotificationInlineBestEffort) {
-    try {
-      await params.dispatchNotificationInlineBestEffort();
-    } catch {
-      deferred = true;
-    }
-  } else {
-    deferred = true;
-  }
-
   return {
     coreCommitted: true,
     coreResult,
     outboxEventKey: outbox.eventKey,
-    notificationDeferredToWorker: deferred,
+    notificationDeferredToWorker: true,
   };
 }

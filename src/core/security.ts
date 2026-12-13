@@ -103,7 +103,8 @@ export async function verifyCashfreeWebhookSignature(params: {
   }
 
   const tsNum = Number(params.timestampHeader);
-  if (!Number.isFinite(tsNum) || tsNum <= 0) {
+  // Legacy simulator fixtures also use seconds. The HTTP adapter accepts only milliseconds.
+  if (!/^(?:[1-9]\d{9}|[1-9]\d{12})$/.test(params.timestampHeader)) {
     return {
       verified: false,
       code: 'WEBHOOK_TIMESTAMP_INVALID',
@@ -111,10 +112,13 @@ export async function verifyCashfreeWebhookSignature(params: {
     };
   }
 
-  const tsMs = tsNum > 1e12 ? tsNum : tsNum * 1000;
+  const tsMs = params.timestampHeader.length === 13 ? tsNum : tsNum * 1000;
   const nowMs = params.nowMs ?? Date.now();
   const maxSkewMs = (params.maxSkewSeconds ?? 300) * 1000;
-  if (Math.abs(nowMs - tsMs) > maxSkewMs) {
+  if (
+    !Number.isSafeInteger(nowMs) || !Number.isFinite(maxSkewMs) ||
+    maxSkewMs < 0 || maxSkewMs > 300000 || Math.abs(nowMs - tsMs) > maxSkewMs
+  ) {
     return {
       verified: false,
       code: 'WEBHOOK_TIMESTAMP_EXPIRED',
@@ -137,7 +141,7 @@ export async function verifyCashfreeWebhookSignature(params: {
   );
   const expectedBase64 = btoa(String.fromCharCode(...new Uint8Array(signatureBytes)));
 
-  if (!timingSafeEqualStrings(expectedBase64, params.signatureHeader.trim())) {
+  if (!timingSafeEqualStrings(expectedBase64, params.signatureHeader)) {
     return {
       verified: false,
       code: 'WEBHOOK_SIGNATURE_MISMATCH',
@@ -156,7 +160,8 @@ export class SlidingWindowRateLimiter {
 
   constructor(
     private readonly maxRequests: number,
-    private readonly windowMs: number
+    private readonly windowMs: number,
+    private readonly maxKeys = Number.POSITIVE_INFINITY
   ) {}
 
   consume(key: string, nowMs: number = Date.now()): {
@@ -165,6 +170,13 @@ export class SlidingWindowRateLimiter {
     error?: AppStructuredError;
   } {
     const cutoff = nowMs - this.windowMs;
+    // Bound memory for long-running hosts without evicting active limits.
+    if (this.hits.size >= this.maxKeys && !this.hits.has(key)) {
+      for (const [id, timestamps] of this.hits) {
+        if (timestamps[timestamps.length - 1] <= cutoff) this.hits.delete(id);
+      }
+      if (this.hits.size >= this.maxKeys) return { allowed: false, remaining: 0 };
+    }
     const recent = (this.hits.get(key) ?? []).filter((ts) => ts > cutoff);
     if (recent.length >= this.maxRequests) {
       this.hits.set(key, recent);

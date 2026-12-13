@@ -1,3 +1,7 @@
+import { familySchema } from './workspace/Family';
+import {SessionRef,Boundary,useRead,field} from './workspace/shared';
+import { runSandboxCheckout, sandboxCheckoutEnabled, sandboxNotice, syncSandboxOrder } from '../api/sandboxCheckout';
+import type { PublicConsultation } from '../modules/publicCatalogue';
 import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
@@ -8,28 +12,32 @@ import {
   ShieldAlert,
   Users,
 } from 'lucide-react';
+import { useOperationKey } from '../core/useOperationKey';
 import { apiClient } from '../api/apiClient';
 import { Button } from '../components/shared/Button';
 import { ScreenStateShell } from '../components/shared/ScreenStateShell';
 import { StatusChip } from '../components/shared/StatusChip';
-import { AppStructuredError, createCorrelationId } from '../core/errors';
+import { AppStructuredError } from '../core/errors';
 import { reserveSlotViaUnifiedEngine } from '../modules/appWorkflows';
 import {
+  bookingResources,
   CentralCatalogueItem,
   formatCataloguePrice,
 } from '../modules/centralCatalogue';
-import { BRANCH_DEFINITIONS, SYNTHETIC_RESOURCES } from '../modules/moduleRegistry';
+import { CLIENT_RUNTIME_CONFIG } from '../core/config';
+import { BRANCH_DEFINITIONS } from '../modules/moduleRegistry';
 import {
   PAYMENT_MODE_LABELS,
-  validateHoldConfirmation,
 } from '../modules/policyEngine';
 import {
+  PendingBookingIntent,
   clearPendingBookingIntent,
   loadPendingBookingIntent,
   savePendingBookingIntent,
   ScreenRegistryEntry,
 } from '../modules/screenRegistry';
 import {
+  upcomingClinicDates,
   computePercentagePaise,
   computeSlotCapacity,
   formatInrFromPaise,
@@ -37,12 +45,13 @@ import {
 import {
   BranchId,
   PaymentAllocationMode,
-  ResourceCategory,
   RoleDefinition,
   UserRole,
 } from '../types/domain';
 
 interface BookingFlowScreenProps {
+  consultation?: PublicConsultation;
+  sessionRef?: string;
   route: ScreenRegistryEntry;
   stepMode: 'book' | 'checkout';
   catalogueItems: readonly CentralCatalogueItem[];
@@ -52,12 +61,6 @@ interface BookingFlowScreenProps {
   onSelectRole: (role: UserRole) => void;
   onNavigate: (path: string) => void;
 }
-
-const IST_BOOKING_DATES = [
-  { label: '2026-12-13 (Tomorrow)', datePrefix: '2026-12-13' },
-  { label: '2026-12-14 (Monday)', datePrefix: '2026-12-14' },
-  { label: '2026-12-15 (Tuesday)', datePrefix: '2026-12-15' },
-];
 
 const IST_30M_WINDOWS = [
   { label: '09:30 – 10:00 IST', timeUtcSuffix: 'T04:00:00.000Z' },
@@ -73,6 +76,8 @@ const SYNTHETIC_FAMILY_PROFILES = [
 ];
 
 export function BookingFlowScreen({
+  consultation,
+  sessionRef,
   route,
   stepMode,
   catalogueItems,
@@ -82,7 +87,13 @@ export function BookingFlowScreen({
   onSelectRole,
   onNavigate,
 }: BookingFlowScreenProps) {
+  const [dates] = useState(() => upcomingClinicDates());
   const savedIntent = loadPendingBookingIntent();
+  const operationKey = useOperationKey('checkout');
+  const [verifiedHold, setVerifiedHold] = useState<{selection: string; id: string} | null>(null);
+  const [reconciliationRequired, setReconciliationRequired] = useState(savedIntent?.reconciliationRequired ?? false);
+  const [sandboxClosed, setSandboxClosed] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
   const [branchId, setBranchId] = useState<BranchId>(savedIntent?.branchId ?? initialBranchId);
   const [selectedItemId, setSelectedItemId] = useState<string>(
     savedIntent?.itemId ?? initialItemId ?? 'SRV-DIET-01'
@@ -91,7 +102,7 @@ export function BookingFlowScreen({
     savedIntent?.practitionerId ?? ''
   );
   const [selectedDateIdx, setSelectedDateIdx] = useState(() => {
-    const idx = IST_BOOKING_DATES.findIndex((d) => d.datePrefix === savedIntent?.datePrefix);
+    const idx = dates.findIndex((d) => d.datePrefix === savedIntent?.datePrefix);
     return idx >= 0 ? idx : 0;
   });
   const [selectedWindowIdx, setSelectedWindowIdx] = useState(() => {
@@ -103,16 +114,18 @@ export function BookingFlowScreen({
   const [familyMemberId, setFamilyMemberId] = useState(
     savedIntent?.familyMemberId ?? SYNTHETIC_FAMILY_PROFILES[0].id
   );
-  const [holdSecondsLeft, setHoldSecondsLeft] = useState(300);
+  const [expiresAt, setExpiresAt] = useState(() => savedIntent?.expiresAt ?? Date.now() + 300_000);
+  const [now, setNow] = useState(Date.now);
+  const holdSecondsLeft = Math.max(0, Math.ceil((expiresAt - now) / 1000));
   const [rebookingConsent, setRebookingConsent] = useState(
     savedIntent?.rebookingConsent ?? false
   );
 
   const [paymentMode, setPaymentMode] = useState<PaymentAllocationMode>(
-    PaymentAllocationMode.CASHFREE_ONLINE_30
+    savedIntent?.paymentMode ?? PaymentAllocationMode.CASHFREE_ONLINE_30
   );
   const [resumePaymentRef, setResumePaymentRef] = useState(
-    savedIntent?.pendingBookingReference ?? 'PG261212_A1B2C3D4E5F6'
+    savedIntent?.pendingBookingReference ?? ''
   );
   const [reconcilePreviewState, setReconcilePreviewState] = useState<
     'IDLE' | 'PENDING_VERIFICATION' | 'FAILED_HOLD_RELEASED'
@@ -121,7 +134,7 @@ export function BookingFlowScreen({
   const [gatewayError, setGatewayError] = useState<AppStructuredError | null>(null);
   const [verifiedSuccess, setVerifiedSuccess] = useState<string | null>(null);
   const [flowInfo, setFlowInfo] = useState<string | null>(
-    savedIntent ? `Restored saved booking intent (${savedIntent.itemId} · ${savedIntent.familyMemberLabel}).` : null
+    savedIntent?.reconciliationRequired ? 'This request is unresolved. Return to checkout or contact the desk before booking again.' : consultation ? null : savedIntent ? `Restored saved booking intent (${savedIntent.itemId} · ${savedIntent.familyMemberLabel}).` : null
   );
 
   useEffect(() => {
@@ -137,35 +150,29 @@ export function BookingFlowScreen({
   }, [initialBranchId]);
 
   useEffect(() => {
-    if (holdSecondsLeft <= 0) return;
-    const timer = window.setInterval(() => {
-      setHoldSecondsLeft((prev) => (prev > 0 ? prev - 1 : 0));
-    }, 1000);
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [holdSecondsLeft]);
+  }, []);
 
   const branchServices = catalogueItems.filter((item) => item.branches.includes(branchId));
-  const selectedItem =
+  const previewItem =
     branchServices.find((item) => item.id === selectedItemId) ?? branchServices[0];
 
-  const matchingPractitioners = SYNTHETIC_RESOURCES.filter(
-    (res) =>
-      res.branchId === branchId &&
-      (selectedItem?.stream === 'DIAGNOSTIC_LAB'
-        ? res.category === ResourceCategory.LAB_RESOURCE
-        : res.category !== ResourceCategory.LAB_RESOURCE)
-  );
-  const activeResource =
-    matchingPractitioners.find((r) => r.id === selectedResourceId) ??
-    matchingPractitioners[0] ??
-    SYNTHETIC_RESOURCES[0];
+  const selectedItem = consultation ?? previewItem;
+  const matchingPractitioners = previewItem ? bookingResources(previewItem, branchId) : [];
+  const activeResource = consultation ? {id:consultation.resourceId,displayLabel:consultation.resourceId} : matchingPractitioners.find(r => r.id === selectedResourceId) ?? matchingPractitioners[0];
+  const bookable = !!activeResource && selectedItem?.availabilityStatus !== 'UNVERIFIED_AVAILABILITY';
 
   const capacitySample = computeSlotCapacity(
     selectedItem?.stream === 'DIAGNOSTIC_LAB' ? 10 : 15
   );
 
-  const slotUtcIso = `${IST_BOOKING_DATES[selectedDateIdx].datePrefix}${IST_30M_WINDOWS[selectedWindowIdx].timeUtcSuffix}`;
+  const slotUtcIso = consultation?.slotUtcIso ?? `${dates[selectedDateIdx].datePrefix}${IST_30M_WINDOWS[selectedWindowIdx].timeUtcSuffix}`;
 
+  const selection = JSON.stringify([branchId, selectedItem?.id, activeResource?.id, familyMemberId, slotUtcIso]);
+  const matchingDraft = savedIntent && savedIntent.branchId === branchId && savedIntent.itemId === selectedItem?.id &&
+    savedIntent.practitionerId === activeResource?.id && savedIntent.familyMemberId === familyMemberId && savedIntent.slotUtcIso === slotUtcIso;
+  const holdId = verifiedHold?.selection === selection ? verifiedHold.id : matchingDraft ? savedIntent.holdId : undefined;
   const totalPaise = selectedItem?.pricePaise ?? null;
   const dueNowPaise =
     totalPaise === null
@@ -179,32 +186,12 @@ export function BookingFlowScreen({
             : 0;
 
   const holdExpired = holdSecondsLeft <= 0;
-  const holdEval = validateHoldConfirmation({
-    holdExpiresAtUtc: holdExpired
-      ? '2026-12-12T00:00:00.000Z'
-      : '2026-12-12T23:59:59.000Z',
-    paymentConfirmedAtUtc: '2026-12-12T12:00:00.000Z',
-    remainingWindowCapacity: holdExpired ? 0 : capacitySample.capacityPerWindow,
-  });
-
-  const buildCurrentIntent = (
-    returnPath: '/book' | '/checkout'
-  ): {
-    mode: 'APPOINTMENT' | 'DIAGNOSTIC_TEST';
-    branchId: BranchId;
-    itemId: string;
-    practitionerId: string;
-    datePrefix: string;
-    slotUtcIso: string;
-    familyMemberId: string;
-    familyMemberLabel: string;
-    rebookingConsent: boolean;
-    pendingBookingReference: string;
-    returnPath: '/book' | '/checkout';
-    savedAtIso: string;
-  } | null => {
-    if (!selectedItem) return null;
-    const famLabel =
+  const buildCurrentIntent = (returnPath: '/book' | '/checkout'): PendingBookingIntent | null => {
+    if (!bookable || !selectedItem || !activeResource) return null;
+    const same = matchingDraft && savedIntent.holdId === holdId && savedIntent.paymentMode === paymentMode && savedIntent.rebookingConsent === rebookingConsent;
+    const requestKey = (same && savedIntent.requestKey) || operationKey({ branchId, item: selectedItem.id,
+      resource: activeResource.id, slotUtcIso, familyMemberId, paymentMode, rebookingConsent, holdId });
+    const famLabel = consultation ? (familyMemberId==='fam-self'?'Self':'Dependent') :
       SYNTHETIC_FAMILY_PROFILES.find((f) => f.id === familyMemberId)?.label ?? 'Self';
     return {
       mode:
@@ -212,11 +199,13 @@ export function BookingFlowScreen({
       branchId,
       itemId: selectedItem.id,
       practitionerId: activeResource.id,
-      datePrefix: IST_BOOKING_DATES[selectedDateIdx].datePrefix,
+      datePrefix: slotUtcIso.slice(0,10),
       slotUtcIso,
       familyMemberId,
       familyMemberLabel: famLabel,
       rebookingConsent,
+      requestKey, paymentMode, expiresAt, holdId, reconciliationRequired,
+      quotedPaise: holdId && matchingDraft ? savedIntent.quotedPaise : undefined,
       pendingBookingReference: resumePaymentRef.trim(),
       returnPath,
       savedAtIso: new Date().toISOString(),
@@ -225,13 +214,13 @@ export function BookingFlowScreen({
 
   const handleSaveAndLogin = () => {
     const intent = buildCurrentIntent('/checkout');
-    if (!intent) return;
+    if (!intent || isSubmitting || submitted || reconciliationRequired) return;
     savePendingBookingIntent(intent);
     onNavigate('/login');
   };
 
   const handleContinueToCheckout = () => {
-    if (!selectedItem || selectedItem.availabilityStatus === 'UNVERIFIED_AVAILABILITY') {
+    if (!bookable || holdExpired || submitted || isSubmitting || reconciliationRequired) {
       return;
     }
     const intent = buildCurrentIntent('/checkout');
@@ -240,59 +229,151 @@ export function BookingFlowScreen({
   };
 
   const handleRevalidateCapacityHold = async () => {
-    if (!selectedItem || isSubmitting) return;
+    if (!bookable || !activeResource || isSubmitting || submitted || reconciliationRequired) return;
     setIsSubmitting(true);
     setGatewayError(null);
     setVerifiedSuccess(null);
     try {
       const res = await apiClient.requestWithTimeout(
-        `/api/v1/branches/${encodeURIComponent(branchId)}/slots/revalidate-hold`,
+        '/api/v1/booking-holds',
         {
           method: 'POST',
-          idempotencyKey: createCorrelationId('reval_hold'),
+          idempotencyKey: operationKey({hold: true, branchId, service: selectedItem.id, resource: activeResource.id, familyMemberId, slotUtcIso, expiresAt}),
+          headers: { 'Content-Type': 'application/json', ...(sessionRef?{'X-Workspace-Session':sessionRef}:{}) },
+          body: JSON.stringify({ branchId, serviceId: selectedItem.id, practitionerId: activeResource.id, patientId: familyMemberId, slotStartIso: slotUtcIso }),
         }
       );
       if (!res.ok) {
         setGatewayError(res.error);
         setFlowInfo(
-          'Local timer refreshed, but server-side capacity revalidation failed closed without FastAPI.'
+          'Capacity was not revalidated. The timer has not been extended.'
         );
       } else {
-        setHoldSecondsLeft(300);
-        setVerifiedSuccess('Slot capacity revalidated and hold locked by server.');
+        const hold = res.data as {expires_at?: string; hold_id?: string; price_snapshot?: {price_paise?: number; currency?: string}} | null;
+        const quotedPaise = hold?.price_snapshot?.price_paise;
+        if (consultation && (!Number.isSafeInteger(quotedPaise) || !quotedPaise || quotedPaise < 0 || hold?.price_snapshot?.currency !== 'INR')) {
+          setFlowInfo('Server price unavailable. Do not proceed to checkout.');
+          return;
+        }
+        if (consultation && quotedPaise !== consultation.pricePaise) {
+          setFlowInfo('The price changed. Return to booking options to review the latest price.');
+          return;
+        }
+        const expiry = Date.parse(hold?.expires_at ?? '');
+        if (typeof hold?.hold_id !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(hold.hold_id) || !(expiry > Date.now())) {
+          setFlowInfo('The server did not return a valid, unexpired hold.');
+          return;
+        }
+        const intent = buildCurrentIntent('/checkout');
+        if (intent) savePendingBookingIntent({...intent, holdId:hold.hold_id, expiresAt:expiry, quotedPaise, requestKey:undefined});
+        setVerifiedHold({selection, id: hold.hold_id});
+        setExpiresAt(expiry);
+        setFlowInfo('Capacity revalidated. Review the updated expiry before checkout.');
       }
+    } catch {
+      setFlowInfo('Request not confirmed. Check existing activity before retrying.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const showSandboxStatus = (ref: string, status: string, bookingStatus: string) => {
+    const current = loadPendingBookingIntent();
+    // A late response must not clear a newer draft or an unrelated checkout.
+    if (status === 'SUCCESS' && bookingStatus === 'CONFIRMED' &&
+        current?.reconciliationRequired && current.pendingBookingReference === ref &&
+        current === savedIntent) {
+      clearPendingBookingIntent();
+      setSubmitted(true);
+      setReconciliationRequired(false);
+      setResumePaymentRef('');
+    }
+    setSandboxClosed(['SUCCESS','REFUND_REQUIRED','EXPIRED','TERMINATED'].includes(status));
+    setFlowInfo(sandboxNotice(status,bookingStatus));
+  };
+  const openSandbox = async (syncOnly: boolean) => {
+    const ref = savedIntent?.pendingBookingReference;
+    if (!ref || ref !== resumePaymentRef || isSubmitting || (!syncOnly && (holdExpired || sandboxClosed))) return;
+    setIsSubmitting(true);
+    setGatewayError(null);
+    setFlowInfo(null);
+    try {
+      const result = syncOnly
+        ? await syncSandboxOrder(ref, sessionRef)
+        : await runSandboxCheckout(ref, operationKey({ sandbox: ref }), sessionRef);
+      showSandboxStatus(ref, result.status, result.bookingStatus);
+    } catch {
+      setFlowInfo('Sandbox checkout could not be verified. Check the existing payment reference before retrying.');
     } finally {
       setIsSubmitting(false);
     }
   };
 
   const handleResumePendingReference = async () => {
-    if (!resumePaymentRef.trim() || isSubmitting) return;
+    if (isSubmitting || submitted) return;
+    const pattern = consultation ? /^PG[0-9]{6}_[A-F0-9]{12}$/ : /^[a-zA-Z0-9_-]{4,64}$/;
+    if (!pattern.test(resumePaymentRef.trim())) {
+      setFlowInfo('Enter a valid booking or payment reference.');
+      return;
+    }
+    if (savedIntent?.reconciliationRequired && savedIntent.pendingBookingReference !== resumePaymentRef.trim()) {
+      setFlowInfo('This reference cannot be matched to the unresolved request. Contact the desk before retrying.');
+      return;
+    }
+    const pending = buildCurrentIntent('/checkout');
+    // A consultation lookup is read-only: a mistyped reference must not
+    // replace a valid hold or permanently lock a fresh draft.
+    if (!consultation && pending && !savedIntent?.reconciliationRequired) {
+      savePendingBookingIntent({...pending,reconciliationRequired:true});
+      setReconciliationRequired(true);
+    }
     setIsSubmitting(true);
     setGatewayError(null);
     setVerifiedSuccess(null);
-    setReconcilePreviewState('PENDING_VERIFICATION');
+    setReconcilePreviewState('IDLE');
+    setFlowInfo(null);
     try {
       const res = await apiClient.requestWithTimeout(
         `/api/v1/payments/${encodeURIComponent(resumePaymentRef.trim())}/reconcile`,
         {
           method: 'GET',
+          headers: sessionRef ? { 'X-Workspace-Session': sessionRef } : {},
+          cache: 'no-store',
         }
       );
       if (!res.ok) {
         setGatewayError(res.error);
       } else {
-        setVerifiedSuccess(
-          `Payment reference ${resumePaymentRef.trim()} reconciled from server webhook ledger.`
-        );
+        const payment = res.data as { status?: string; paymentReference?: string; environment?: string; bookingStatus?:string } | null;
+        if (payment?.paymentReference !== resumePaymentRef.trim()) {
+          setFlowInfo('Payment could not be matched. Check the reference with the desk before retrying.');
+        } else if (payment.environment === 'sandbox') {
+          showSandboxStatus(payment.paymentReference, payment.status ?? '', payment.bookingStatus ?? '');
+        } else if (payment.status === 'SUCCESS' || payment.status === 'PAID') {
+          setVerifiedSuccess('The server confirms payment. Check the booking separately; do not pay again.');
+        } else {
+          if (!consultation && payment.status === 'FAILED' && pending && (!savedIntent?.reconciliationRequired || savedIntent.pendingBookingReference === payment.paymentReference)) {
+            setReconciliationRequired(false);
+            savePendingBookingIntent({...pending,reconciliationRequired:false});
+          }
+          setFlowInfo(payment.status === 'FAILED' ? 'Payment failed. Check capacity before retrying.' : 'Payment is not settled. Do not start another payment.');
+        }
       }
+    } catch {
+      setFlowInfo('Request not confirmed. Check existing activity before retrying.');
     } finally {
       setIsSubmitting(false);
     }
   };
 
   const handleVerifyServerCheckout = async () => {
-    if (!selectedItem || isSubmitting || holdExpired) return;
+    const intent = buildCurrentIntent('/checkout');
+    if (!intent || !activeResource || isSubmitting || submitted || reconciliationRequired || resumePaymentRef.trim() || Date.now() >= expiresAt) return;
+    if (CLIENT_RUNTIME_CONFIG.backendConfigured && (!intent.holdId || (consultation && !totalPaise))) {
+      setFlowInfo('Revalidate capacity to obtain a current hold for this selection before submitting.');
+      return;
+    }
+    savePendingBookingIntent({...intent, reconciliationRequired:true});
     setIsSubmitting(true);
     setGatewayError(null);
     setVerifiedSuccess(null);
@@ -300,7 +381,7 @@ export function BookingFlowScreen({
     try {
       const result = await reserveSlotViaUnifiedEngine({
         channel: 'PUBLIC_WEB',
-        actorRole: activeRole.role,
+        actorRole: UserRole.PATIENT,
         branchId,
         assignedBranchId: branchId,
         item: selectedItem,
@@ -310,18 +391,40 @@ export function BookingFlowScreen({
         durationMinutes: 30,
         paymentMode,
         rebookingAfter30DaysConsent: rebookingConsent,
-        idempotencyKey: createCorrelationId(
-          selectedItem.stream === 'DIAGNOSTIC_LAB' ? 'chk_ord' : 'chk_apt'
-        ),
+        idempotencyKey: intent.requestKey,
+        sessionRef,
+        holdId: intent.holdId,
       });
       if (!result.ok) {
+        if (result.error.httpStatus >= 500 && result.error.code !== 'BACKEND_NOT_CONFIGURED' && result.error.code !== 'FEATURE_DISABLED_FAIL_CLOSED') {
+          setReconciliationRequired(true);
+        } else {
+          savePendingBookingIntent(intent);
+        }
         setGatewayError(result.error);
       } else {
+        if (consultation) {
+          const pending = result.data as {status?: string; paymentReference?: string} | null;
+          const ref = pending?.paymentReference;
+          setReconciliationRequired(true);
+          if (pending?.status !== 'PENDING_PAYMENT' || !ref || !/^PG\d{6}_[A-F0-9]{12}$/.test(ref)) {
+            setFlowInfo('Booking outcome unknown. Check with the desk before retrying.');
+            return;
+          }
+          savePendingBookingIntent({...intent, reconciliationRequired:true, pendingBookingReference:ref});
+          setResumePaymentRef(ref);
+          setFlowInfo(CLIENT_RUNTIME_CONFIG.fastApiBaseUrl === '/local-api' ? 'Local reservation pending payment. No charge was made or appointment confirmed.' : 'Reservation pending payment. No charge or confirmation yet.');
+          return;
+        }
+        setSubmitted(true);
         clearPendingBookingIntent();
         setVerifiedSuccess(
-          `Confirmed by server (${result.correlationId}). View live token, separate receipt, and queue inside Patient Portal.`
+          `Booking request received (${result.correlationId}). Check the patient portal for booking and payment status.`
         );
       }
+    } catch {
+      setReconciliationRequired(true);
+      setFlowInfo('Request not confirmed. Check existing activity before retrying.');
     } finally {
       setIsSubmitting(false);
     }
@@ -348,7 +451,7 @@ export function BookingFlowScreen({
           <button
             type="button"
             onClick={() => onNavigate('/book')}
-            className={`min-h-[40px] px-4 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+            className={`min-h-[40px] px-2 sm:px-4 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
               stepMode === 'book'
                 ? 'bg-[#082447] text-white'
                 : 'text-[#334E68] hover:text-[#082447]'
@@ -358,8 +461,9 @@ export function BookingFlowScreen({
           </button>
           <button
             type="button"
-            onClick={() => onNavigate('/checkout')}
-            className={`min-h-[40px] px-4 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+            disabled={!bookable || holdExpired || submitted || isSubmitting || reconciliationRequired}
+            onClick={handleContinueToCheckout}
+            className={`min-h-[40px] px-2 sm:px-4 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
               stepMode === 'checkout'
                 ? 'bg-[#082447] text-white'
                 : 'text-[#334E68] hover:text-[#082447]'
@@ -380,25 +484,26 @@ export function BookingFlowScreen({
         successNotice={verifiedSuccess}
         infoNotice={flowInfo}
       >
+        {consultation&&sessionRef&&<SessionRef.Provider value={sessionRef}><PatientSelector branch={branchId} value={familyMemberId} disabled={isSubmitting||submitted||reconciliationRequired||!!holdId&&!holdExpired} change={setFamilyMemberId}/></SessionRef.Provider>}
         {/* Hold countdown banner */}
         <div className="rounded-xl border border-[#E2DDD0] bg-white p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-3 text-xs">
             <Clock className="w-4 h-4 text-[#7A5912] shrink-0" aria-hidden="true" />
             <div>
               <span className="font-semibold text-[#082447]">
-                Slot Hold Protection Timer:{' '}
+                Booking window:{' '}
               </span>
               <span className="font-mono font-bold tabular-nums text-[#082447]">
-                {holdExpired ? '00:00 (EXPIRED)' : `${holdMin}:${holdSec}`}
+                {consultation && !holdId ? 'Not held' : holdExpired ? '00:00 (EXPIRED)' : `${holdMin}:${holdSec}`}
               </span>
               <span className="text-[#4A5D75] ml-2">
-                {holdEval.reason}
+                {holdExpired ? 'Expired. Revalidate before checkout.' : holdId ? 'Server hold received for this selection.' : consultation ? 'Revalidate to request a hold.' : 'Preview only. A timer does not guarantee capacity.'}
               </span>
             </div>
           </div>
           <Button
             variant="outline"
-            disabled={isSubmitting}
+            disabled={isSubmitting || !bookable || submitted || reconciliationRequired}
             onClick={handleRevalidateCapacityHold}
             className="min-h-[36px] px-3 py-1 text-xs shrink-0"
           >
@@ -465,10 +570,11 @@ export function BookingFlowScreen({
                   </label>
                   <select
                     id="book-resource"
-                    value={activeResource.id}
+                    value={activeResource?.id ?? ''}
                     onChange={(e) => setSelectedResourceId(e.target.value)}
                     className="w-full min-h-[44px] rounded-xl border border-[#D8D0BE] bg-white px-3 py-2 text-sm text-[#082447]"
                   >
+                    {!activeResource && <option value="">No matching resource at this branch</option>}
                     {matchingPractitioners.map((res) => (
                       <option key={res.id} value={res.id}>
                         {res.displayLabel}
@@ -490,7 +596,7 @@ export function BookingFlowScreen({
                     onChange={(e) => setSelectedDateIdx(Number(e.target.value))}
                     className="w-full min-h-[44px] rounded-xl border border-[#D8D0BE] bg-white px-3 py-2 text-sm text-[#082447]"
                   >
-                    {IST_BOOKING_DATES.map((d, idx) => (
+                    {dates.map((d, idx) => (
                       <option key={d.datePrefix} value={idx}>
                         {d.label}
                       </option>
@@ -562,9 +668,9 @@ export function BookingFlowScreen({
                 <div className="text-base font-bold text-[#082447]">Booking Summary</div>
                 <div className="rounded-xl bg-[#F9F7F1] border border-[#E2DDD0] p-4 space-y-2">
                   <div className="font-semibold text-[#082447]">{selectedItem?.title}</div>
-                  <div>Practitioner / Resource: {activeResource.displayLabel}</div>
+                  <div>Practitioner / Resource: {activeResource?.displayLabel ?? 'Unavailable — change branch or service'}</div>
                   <div className="font-mono text-[#082447]">
-                    {IST_BOOKING_DATES[selectedDateIdx].label} ·{' '}
+                    {dates[selectedDateIdx].label} ·{' '}
                     {IST_30M_WINDOWS[selectedWindowIdx].label}
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -595,8 +701,7 @@ export function BookingFlowScreen({
                   variant="primary"
                   className="w-full"
                   disabled={
-                    holdExpired ||
-                    selectedItem?.availabilityStatus === 'UNVERIFIED_AVAILABILITY'
+                    holdExpired || !bookable || submitted || isSubmitting || reconciliationRequired
                   }
                   onClick={handleContinueToCheckout}
                 >
@@ -606,6 +711,7 @@ export function BookingFlowScreen({
                 <Button
                   variant="outline"
                   className="w-full"
+                  disabled={!bookable || holdExpired || submitted || isSubmitting || reconciliationRequired}
                   onClick={handleSaveAndLogin}
                 >
                   Save Intent &amp; Sign In (/login)
@@ -630,11 +736,11 @@ export function BookingFlowScreen({
                   PaymentAllocationMode.CASHFREE_ONLINE_30,
                   PaymentAllocationMode.CASHFREE_ONLINE_100,
                   PaymentAllocationMode.CASHFREE_BUSY_SLOT_ADVANCE,
-                  PaymentAllocationMode.OFFLINE_AUTHORIZED_CASH,
-                ].map((mode) => (
+                ].filter(mode => !consultation || mode !== PaymentAllocationMode.CASHFREE_BUSY_SLOT_ADVANCE).map((mode) => (
                   <button
                     key={mode}
                     type="button"
+                    disabled={isSubmitting || submitted || reconciliationRequired}
                     onClick={() => setPaymentMode(mode)}
                     className={`min-h-[54px] p-3 rounded-xl border text-left text-xs transition-colors ${
                       paymentMode === mode
@@ -648,9 +754,7 @@ export function BookingFlowScreen({
                         paymentMode === mode ? 'text-[#E2DDD0]' : 'text-[#4A5D75]'
                       }`}
                     >
-                      {mode === PaymentAllocationMode.OFFLINE_AUTHORIZED_CASH
-                        ? 'Staff/Admin receipt authorization required'
-                        : 'PG{YYMMDD}_{12 HEX} webhook verified'}
+                      Requires server verification
                     </div>
                   </button>
                 ))}
@@ -666,7 +770,7 @@ export function BookingFlowScreen({
               </div>
 
               <div className="space-y-2">
-                <div className="text-xs font-semibold text-[#082447]">
+                {!consultation && <><div className="text-xs font-semibold text-[#082447]">
                   Inspect Pending / Failed / Retry Reconciliation States
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -708,11 +812,12 @@ export function BookingFlowScreen({
                   <div className="rounded-xl border border-[#FECACA] bg-[#FEF2F2] p-3.5 text-xs text-[#7F1D1D] flex items-start gap-2">
                     <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
                     <span>
-                      Payment Failed / Expired Hold: Hold capacity was safely released without overbooking. Use a fresh idempotency key to retry slot hold.
+                      Payment Failed / Expired Hold: Hold capacity was safely released without overbooking. Reconcile the existing reference before retrying.
                     </span>
                   </div>
                 )}
 
+                </>}
                 <div className="pt-3 border-t border-[#E2DDD0] space-y-2">
                   <label
                     htmlFor="resume-payment-ref"
@@ -722,16 +827,16 @@ export function BookingFlowScreen({
                   </label>
                   <div className="flex flex-col sm:flex-row gap-2">
                     <input
-                      id="resume-payment-ref"
+                      id="resume-payment-ref" maxLength={64} disabled={isSubmitting || submitted}
                       type="text"
                       value={resumePaymentRef}
                       onChange={(e) => setResumePaymentRef(e.target.value)}
-                      placeholder="PG261212_A1B2C3D4E5F6 or APT-SYN-01"
+                      placeholder={consultation ? 'Payment reference' : 'PG261212_A1B2C3D4E5F6 or APT-SYN-01'}
                       className="flex-1 min-h-[40px] rounded-xl border border-[#D8D0BE] bg-[#F9F7F1] px-3 py-1.5 font-mono text-xs text-[#082447]"
                     />
                     <Button
                       variant="outline"
-                      disabled={isSubmitting || !resumePaymentRef.trim()}
+                      disabled={isSubmitting || submitted || !resumePaymentRef.trim()}
                       onClick={handleResumePendingReference}
                       className="min-h-[40px] px-4 py-1.5 text-xs shrink-0"
                     >
@@ -747,6 +852,7 @@ export function BookingFlowScreen({
                 <div className="text-base font-bold text-[#082447]">Checkout Snapshot</div>
                 <div className="rounded-xl border border-[#E2DDD0] bg-[#F9F7F1] p-4 space-y-2">
                   <div className="font-semibold text-[#082447]">{selectedItem?.title}</div>
+                  {consultation && <div>{new Date(slotUtcIso).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})} IST · {familyMemberId==='fam-self'?'Self':'Dependent'}</div>}
                   <div>Invoice Stream: {selectedItem?.stream}</div>
                   <div className="flex justify-between font-mono">
                     <span>Catalogue Total</span>
@@ -767,10 +873,22 @@ export function BookingFlowScreen({
               </div>
 
               <div className="space-y-2.5">
+                {(resumePaymentRef.trim() || reconciliationRequired) && (
+                  <p role="status" className="text-xs">Resolve the existing payment with the desk before a new checkout. Do not pay twice.</p>
+                )}
+                {consultation && sandboxCheckoutEnabled && reconciliationRequired && savedIntent?.pendingBookingReference && (
+                  <div className="space-y-2">
+                    <p className="text-xs">Sandbox only. Use test payment details. No live charges.</p>
+                    <Button disabled={isSubmitting || sandboxClosed || holdExpired || resumePaymentRef !== savedIntent.pendingBookingReference}
+                      onClick={() => openSandbox(false)}>Open Cashfree sandbox</Button>
+                    <Button variant="outline" disabled={isSubmitting || resumePaymentRef !== savedIntent.pendingBookingReference}
+                      onClick={() => openSandbox(true)}>Check sandbox status</Button>
+                  </div>
+                )}
                 <Button
                   variant="gold"
                   className="w-full"
-                  disabled={isSubmitting || holdExpired}
+                  disabled={(!!consultation && (!holdId || savedIntent?.quotedPaise !== consultation.pricePaise)) || isSubmitting || submitted || reconciliationRequired || !!resumePaymentRef.trim() || !bookable || holdExpired || reconcilePreviewState !== 'IDLE'}
                   onClick={handleVerifyServerCheckout}
                 >
                   <CreditCard className="w-4 h-4" aria-hidden="true" />
@@ -794,4 +912,13 @@ export function BookingFlowScreen({
       </ScreenStateShell>
     </div>
   );
+}
+
+function PatientSelector({branch,value,disabled,change}:{branch:string;value:string;disabled:boolean;change:(v:string)=>void}){
+ const list=useRead(`/branches/${branch}/family`,familySchema);
+ const people=list.data?.links.filter(l=>l.patient)??[];
+ return <Boundary load={list}><label>Booking for<select className={field} value={value} disabled={disabled} onChange={e=>change(e.target.value)}>
+ <option value="fam-self">Self</option>{people.map(p=><option key={p.id} value={p.patient!}>{p.name} · {p.patient!.slice(0,8)}</option>)}
+ {value!=='fam-self'&&!people.some(p=>p.patient===value)&&<option disabled value={value}>Dependent access unavailable</option>}
+ </select></label></Boundary>
 }

@@ -60,10 +60,10 @@ export const PROVIDER_ADAPTER_BOUNDARIES: readonly ProviderAdapterBoundary[] = [
   },
   {
     adapterId: 'BREVO_ADAPTER',
-    targetPath: 'app/modules/integrations/brevo_adapter.py',
+    targetPath: 'app/services/brevo.py',
     businessRulesSeparated: true,
     providerAcceptanceDistinctFromDelivery: true,
-    notes: 'Sends Email/WhatsApp/SMS via Brevo only from worker outbox leases; never decides reminder eligibility.',
+    notes: 'Dry-run only: Email/WhatsApp/SMS with a worker lease. No credentials, addresses or live transport.',
   },
   {
     adapterId: 'PRIVATE_STORAGE_ADAPTER',

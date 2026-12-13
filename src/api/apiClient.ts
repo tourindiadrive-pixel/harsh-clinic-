@@ -15,6 +15,7 @@ import {
 } from '../modules/apiContracts';
 import {
   SYNTHETIC_APPOINTMENTS,
+  SYNTHETIC_FAMILY,
   SYNTHETIC_DIAGNOSTIC_ORDERS,
 } from '../modules/moduleRegistry';
 import {
@@ -51,22 +52,22 @@ const inFlightIdempotencyKeys = new Set<string>();
 export const apiClient = {
   getSyntheticAppointments(
     branchScope: 'ALL' | BranchId,
-    _actorRole: UserRole
+    actorRole: UserRole
   ): readonly SyntheticAppointment[] {
-    if (branchScope === 'ALL') {
-      return SYNTHETIC_APPOINTMENTS;
-    }
-    return SYNTHETIC_APPOINTMENTS.filter((apt) => apt.branchId === branchScope);
+    return SYNTHETIC_APPOINTMENTS.filter(row =>
+      (branchScope === 'ALL' || row.branchId === branchScope) &&
+      (actorRole !== UserRole.PATIENT || SYNTHETIC_FAMILY.some(profile => profile.id === row.patientRef))
+    );
   },
 
   getSyntheticDiagnosticOrders(
     branchScope: 'ALL' | BranchId,
-    _actorRole: UserRole
+    actorRole: UserRole
   ): readonly SyntheticDiagnosticOrder[] {
-    if (branchScope === 'ALL') {
-      return SYNTHETIC_DIAGNOSTIC_ORDERS;
-    }
-    return SYNTHETIC_DIAGNOSTIC_ORDERS.filter((ord) => ord.branchId === branchScope);
+    return SYNTHETIC_DIAGNOSTIC_ORDERS.filter(row =>
+      (branchScope === 'ALL' || row.branchId === branchScope) &&
+      (actorRole !== UserRole.PATIENT || SYNTHETIC_FAMILY.some(profile => profile.id === row.patientRef))
+    );
   },
 
   exportSafeSyntheticLedgerCsv(
@@ -145,7 +146,7 @@ export const apiClient = {
             'FastAPI backend URL is unconfigured; failing closed in isolated frontend sandbox.',
           retryable: false,
           correlationId,
-          context: { path },
+          context: { method: init.method ?? 'GET' },
         }),
       };
     }
@@ -175,24 +176,51 @@ export const apiClient = {
           const response = await fetch(`${CLIENT_RUNTIME_CONFIG.fastApiBaseUrl}${path}`, {
             ...init,
             headers,
+            redirect: 'error',
             signal: controller.signal,
           });
 
           if (!response.ok) {
+            if (response.status === 401 && typeof window !== 'undefined') {
+              window.dispatchEvent(new Event('precure:unauthorized'));
+            }
+            const detail = await response.json().catch(() => null);
+            const disabled = response.status === 503 && ['FEATURE_DISABLED_FAIL_CLOSED', 'BACKEND_DISABLED',
+              'PRIVATE_STORAGE_DISABLED','CASHFREE_DISABLED'].includes(detail?.code);
+            const mismatch = response.status === 409 && detail?.code === 'IDEMPOTENCY_BODY_MISMATCH';
             return {
               ok: false,
               error: createStructuredError({
-                code: 'INTERNAL_ERROR',
+                code: disabled ? 'FEATURE_DISABLED_FAIL_CLOSED' : mismatch ? 'IDEMPOTENCY_BODY_MISMATCH'
+                  : response.status === 401 || response.status === 403 ? 'UNAUTHORIZED'
+                  : response.status === 429 ? 'RATE_LIMITED'
+                  : response.status === 400 || response.status === 422 ? 'VALIDATION_ERROR'
+                  : response.status === 409 ? 'CONFLICT_STALE_VERSION' : 'INTERNAL_ERROR',
                 httpStatus: response.status,
-                safeMessage: `FastAPI returned HTTP ${response.status}.`,
-                retryable: response.status >= 500,
+                safeMessage: disabled ? 'This integration is disabled. No provider action was requested.'
+                  : mismatch ? 'This request key belongs to a different selection. Check the previous result.'
+                  : response.status === 401 ? 'Sign in to continue. Your booking selection is preserved.'
+                  : response.status === 403 ? 'This account is not permitted to perform this action.'
+                  : response.status === 409 ? 'The request conflicts with current data. Refresh before retrying.'
+                  : response.status === 429 ? 'Too many requests. Wait before retrying.'
+                  : `FastAPI returned HTTP ${response.status}.`,
+                retryable: !disabled && response.status >= 500,
                 correlationId,
-                context: { path, status: response.status },
+                context: { method, status: response.status },
               }),
             };
           }
 
-          const data: unknown = await response.json();
+          // Do not retry a successful transport response just because it is not JSON.
+          if (response.status === 204) return { ok: true, data: null };
+          const data: unknown = await response.json().catch(() => null);
+          if (!data || typeof data !== 'object' || ('ok' in data && data.ok === false) ||
+              ('success' in data && data.success === false) || ('error' in data && data.error)) {
+            return { ok: false, error: createStructuredError({
+              code: 'INTERNAL_ERROR', httpStatus: 502, correlationId, retryable: false,
+              safeMessage: 'Server response did not confirm the request. Reconcile before retrying.',
+            }) };
+          }
           return { ok: true, data };
         } catch {
           return {
@@ -204,7 +232,7 @@ export const apiClient = {
                 'Request timed out or failed network boundary; unknown outcome requires reconciliation.',
               retryable: true,
               correlationId,
-              context: { path, timeoutMs: totalTimeoutMs },
+              context: { method, timeoutMs: totalTimeoutMs },
             }),
           };
         } finally {
@@ -219,7 +247,7 @@ export const apiClient = {
         event: 'api_request_failed',
         correlationId,
         context: {
-          path,
+          method,
           code: retryOutcome.error.code,
           attempts: retryOutcome.attempts,
         },
@@ -232,7 +260,7 @@ export const apiClient = {
   },
 
   async submitAppointment(
-    command: CreateAppointmentCommand
+    command: CreateAppointmentCommand,sessionRef?:string
   ): Promise<ApiClientResult<unknown>> {
     const correlationId = createCorrelationId('apt');
     const validationError = validateAppointmentMutation(command, correlationId);
@@ -276,10 +304,12 @@ export const apiClient = {
         `/api/v1/branches/${command.context.branchId}/appointments`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json',...(sessionRef?{'X-Workspace-Session':sessionRef}:{}) },
           idempotencyKey: idemKey,
           correlationId,
-          body: JSON.stringify(command),
+          // Public held reservations use the session, never preview identity.
+          body: JSON.stringify(CLIENT_RUNTIME_CONFIG.fastApiBaseUrl === '/local-api' || (command.context.channel === 'PUBLIC_WEB' && command.holdId)
+            ? { ...command, context: undefined } : command),
         }
       );
     } finally {

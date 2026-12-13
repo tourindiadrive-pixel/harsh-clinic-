@@ -1,18 +1,21 @@
+import { useDialog } from './useDialog';
 import { useEffect, useState } from 'react';
-import { AlertTriangle, CalendarCheck2, FlaskConical, ShieldAlert, X } from 'lucide-react';
-import { AppStructuredError, createCorrelationId } from '../../core/errors';
-import { reserveSlotViaUnifiedEngine } from '../../modules/appWorkflows';
+import { AlertTriangle, CalendarCheck2, FlaskConical, X } from 'lucide-react';
 import {
+  bookingResources,
   CENTRAL_CATALOGUE_ITEMS,
   CentralCatalogueItem,
   formatCataloguePrice,
 } from '../../modules/centralCatalogue';
-import { BRANCH_DEFINITIONS, SYNTHETIC_RESOURCES } from '../../modules/moduleRegistry';
+import { BRANCH_DEFINITIONS } from '../../modules/moduleRegistry';
 import {
   PendingBookingIntent,
+  loadPendingBookingIntent,
   savePendingBookingIntent,
 } from '../../modules/screenRegistry';
 import {
+  upcomingClinicDates,
+  indianMobile,
   computePercentagePaise,
   computeSlotCapacity,
   formatInrFromPaise,
@@ -20,8 +23,6 @@ import {
 import {
   BranchId,
   PaymentAllocationMode,
-  ResourceCategory,
-  UserRole,
 } from '../../types/domain';
 import { Button } from './Button';
 import { StatusChip } from './StatusChip';
@@ -39,11 +40,14 @@ interface BookingCheckoutModalProps {
   onContinueFullFlow?: (targetPath: '/book' | '/login') => void;
 }
 
-const SAMPLE_IST_WINDOWS = [
-  { label: 'Tomorrow · 09:30 – 10:00 IST', utcIso: '2026-12-13T04:00:00.000Z' },
-  { label: 'Tomorrow · 10:00 – 10:30 IST', utcIso: '2026-12-13T04:30:00.000Z' },
-  { label: 'Tomorrow · 11:30 – 12:00 IST', utcIso: '2026-12-13T06:00:00.000Z' },
-];
+function sampleWindows() {
+  const {datePrefix} = upcomingClinicDates()[0];
+  return [
+    { label: 'Tomorrow · 09:30 – 10:00 IST', utcIso: `${datePrefix}T04:00:00.000Z` },
+    { label: 'Tomorrow · 10:00 – 10:30 IST', utcIso: `${datePrefix}T04:30:00.000Z` },
+    { label: 'Tomorrow · 11:30 – 12:00 IST', utcIso: `${datePrefix}T06:00:00.000Z` },
+  ];
+}
 
 export function BookingCheckoutModal({
   isOpen,
@@ -59,6 +63,7 @@ export function BookingCheckoutModal({
   const [selectedServiceId, setSelectedServiceId] = useState<string>(
     initialItemId ?? (mode === 'APPOINTMENT' ? 'SRV-DIET-01' : 'PKG-WELLNESS')
   );
+  const SAMPLE_IST_WINDOWS = sampleWindows();
   const [slotUtcIso, setSlotUtcIso] = useState<string>(SAMPLE_IST_WINDOWS[0].utcIso);
   const [paymentMode, setPaymentMode] = useState<PaymentAllocationMode>(
     PaymentAllocationMode.CASHFREE_ONLINE_30
@@ -66,14 +71,18 @@ export function BookingCheckoutModal({
   const [patientName, setPatientName] = useState('');
   const [phone, setPhone] = useState('');
   const [rebookingAfter30DaysConsent, setRebookingAfter30DaysConsent] = useState(false);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [structuredError, setStructuredError] = useState<AppStructuredError | null>(null);
   const [validationIssue, setValidationIssue] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setPatientName('');
+      setPhone('');
+      setRebookingAfter30DaysConsent(false);
+      setPaymentMode(PaymentAllocationMode.CASHFREE_ONLINE_30);
+      setSlotUtcIso(SAMPLE_IST_WINDOWS[0].utcIso);
+      return;
+    }
     setBranchId(initialBranchId);
-    setStructuredError(null);
     setValidationIssue(null);
     if (initialItemId) {
       setSelectedServiceId(initialItemId);
@@ -82,6 +91,7 @@ export function BookingCheckoutModal({
     }
   }, [isOpen, initialBranchId, initialItemId, mode]);
 
+  const dialogRef = useDialog(isOpen, onClose);
   if (!isOpen) return null;
 
   const streamFilter =
@@ -90,12 +100,8 @@ export function BookingCheckoutModal({
   const activeService =
     eligibleServices.find((s) => s.id === selectedServiceId) ?? eligibleServices[0];
 
-  const matchingResources = SYNTHETIC_RESOURCES.filter((r) =>
-    mode === 'APPOINTMENT'
-      ? r.category !== ResourceCategory.LAB_RESOURCE && r.branchId === branchId
-      : r.category === ResourceCategory.LAB_RESOURCE
-  );
-  const selectedResource = matchingResources[0] ?? SYNTHETIC_RESOURCES[0];
+  const targetBranch = activeService.branches.includes(branchId) ? branchId : activeService.branches[0];
+  const selectedResource = bookingResources(activeService, targetBranch)[0];
 
   const slotCapacity = computeSlotCapacity(activeService.slotMinutes);
   const payPercentage: 30 | 100 =
@@ -107,54 +113,30 @@ export function BookingCheckoutModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSubmitting) return;
     setValidationIssue(null);
-    setStructuredError(null);
 
     if (patientName.trim().length < 2) {
       setValidationIssue('Please enter the patient name (at least 2 characters).');
       return;
     }
-    const digits = phone.replace(/\D/g, '');
-    if (digits.length < 10) {
+    if (!indianMobile(phone)) {
       setValidationIssue('Please enter a valid 10-digit mobile number.');
       return;
     }
-
-    setIsSubmitting(true);
-    try {
-      const idempotencyKey = createCorrelationId('pub_bk');
-      const targetBranch =
-        mode === 'DIAGNOSTIC_TEST' && !activeService.branches.includes(branchId)
-          ? activeService.branches[0]
-          : branchId;
-      const res = await reserveSlotViaUnifiedEngine({
-        channel: 'PUBLIC_WEB',
-        actorRole: UserRole.PATIENT,
-        branchId: targetBranch,
-        assignedBranchId: targetBranch,
-        item: activeService,
-        resourceId: selectedResource.id,
-        patientId: `SYN-WEB-${digits.slice(-4)}`,
-        slotStartUtcIso: slotUtcIso,
-        durationMinutes: 30,
-        paymentMode,
-        rebookingAfter30DaysConsent,
-        idempotencyKey,
-      });
-      if (!res.ok) {
-        setStructuredError(res.error);
-      }
-    } finally {
-      setIsSubmitting(false);
-    }
+    // A phone suffix is not an authenticated patient ID. Preserve the review
+    // selection only, then use the same sign-in and checkout flow as /book.
+    handleOpenFullWorkflow('/login');
   };
 
   const handleOpenFullWorkflow = (targetPath: '/book' | '/login') => {
-    const targetBranch =
-      mode === 'DIAGNOSTIC_TEST' && !activeService.branches.includes(branchId)
-        ? activeService.branches[0]
-        : branchId;
+    if (!selectedResource || activeService.availabilityStatus === 'UNVERIFIED_AVAILABILITY') {
+      setValidationIssue('No matching resource at this branch. Choose another branch or service.');
+      return;
+    }
+    if (loadPendingBookingIntent()?.reconciliationRequired) {
+      setValidationIssue('An earlier request is unresolved. Check its status with the desk before booking again.');
+      return;
+    }
     const intent: PendingBookingIntent = {
       mode,
       branchId: targetBranch,
@@ -163,10 +145,8 @@ export function BookingCheckoutModal({
       datePrefix: slotUtcIso.slice(0, 10),
       slotUtcIso,
       familyMemberId: 'fam-self',
-      familyMemberLabel:
-        patientName.trim().length > 0
-          ? `${patientName.trim()} (Draft)`
-          : 'Self (Primary Account Holder)',
+      familyMemberLabel: 'Self (Primary Account Holder)',
+      paymentMode,
       rebookingConsent: rebookingAfter30DaysConsent,
       returnPath: '/checkout',
       savedAtIso: new Date().toISOString(),
@@ -179,7 +159,7 @@ export function BookingCheckoutModal({
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-[#082447]/60 backdrop-blur-[2px] p-4 overflow-y-auto"
-      role="dialog"
+      ref={dialogRef} role="dialog"
       aria-modal="true"
       aria-labelledby="booking-modal-title"
     >
@@ -210,16 +190,15 @@ export function BookingCheckoutModal({
           </button>
         </div>
 
-        <div className="p-6 space-y-5 max-h-[82vh] overflow-y-auto">
+        <div className="p-4 sm:p-6 space-y-5 max-h-[calc(100dvh-10rem)] overflow-y-auto">
           <div className="flex items-center gap-2 p-1 rounded-xl bg-[#F3EFE4] border border-[#E2DDD0]">
             <button
               type="button"
               onClick={() => {
-                setStructuredError(null);
-                setValidationIssue(null);
+                            setValidationIssue(null);
                 onSwitchMode('APPOINTMENT');
               }}
-              className={`flex-1 min-h-[40px] px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap ${
+              className={`flex-1 min-h-[40px] px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors min-w-0 ${
                 mode === 'APPOINTMENT'
                   ? 'bg-[#082447] text-white'
                   : 'text-[#082447] hover:bg-white/60'
@@ -230,11 +209,10 @@ export function BookingCheckoutModal({
             <button
               type="button"
               onClick={() => {
-                setStructuredError(null);
-                setValidationIssue(null);
+                            setValidationIssue(null);
                 onSwitchMode('DIAGNOSTIC_TEST');
               }}
-              className={`flex-1 min-h-[40px] px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap ${
+              className={`flex-1 min-h-[40px] px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors min-w-0 ${
                 mode === 'DIAGNOSTIC_TEST'
                   ? 'bg-[#082447] text-white'
                   : 'text-[#082447] hover:bg-white/60'
@@ -258,6 +236,7 @@ export function BookingCheckoutModal({
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-4">
+            <p className="text-xs">Sign in to verify your profile before submitting. Only your booking selection is saved, not these contact details.</p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label
@@ -268,9 +247,7 @@ export function BookingCheckoutModal({
                 </label>
                 <select
                   id="booking-branch"
-                  value={mode === 'DIAGNOSTIC_TEST' && !activeService.branches.includes(branchId)
-                    ? activeService.branches[0]
-                    : branchId}
+                  value={targetBranch}
                   onChange={(e) => setBranchId(e.target.value as BranchId)}
                   className="w-full min-h-[44px] rounded-xl border border-[#D8D0BE] bg-white px-3 py-2 text-sm text-[#082447]"
                 >
@@ -446,23 +423,7 @@ export function BookingCheckoutModal({
               </div>
             )}
 
-            {structuredError && (
-              <div
-                role="alert"
-                className="rounded-xl border border-[#FDE68A] bg-[#FFFBEB] p-3.5 text-xs text-[#78350F] space-y-1"
-              >
-                <div className="font-mono font-semibold flex items-center gap-1.5">
-                  <ShieldAlert className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>
-                    {structuredError.code} · HTTP {structuredError.httpStatus} ·{' '}
-                    {structuredError.correlationId}
-                  </span>
-                </div>
-                <p className="leading-relaxed">{structuredError.safeMessage}</p>
-              </div>
-            )}
-
-            <div className="pt-2 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               {onContinueFullFlow ? (
                 <button
                   type="button"
@@ -482,19 +443,12 @@ export function BookingCheckoutModal({
                   type="submit"
                   variant="primary"
                   disabled={
-                    isSubmitting ||
+                    !selectedResource ||
                     activeService.availabilityStatus === 'UNVERIFIED_AVAILABILITY'
                   }
                 >
-                  {isSubmitting
-                    ? 'Checking FastAPI Gateway...'
-                    : activeService.availabilityStatus === 'UNVERIFIED_AVAILABILITY'
-                      ? 'Unavailable (Unverified)'
-                      : activeService.pricePaise === null
-                        ? 'Request Desk Scheduling'
-                        : mode === 'APPOINTMENT'
-                          ? 'Submit Appointment Request'
-                          : 'Submit Diagnostic Order'}
+                  {!selectedResource ? 'Resource unavailable at this branch' :
+                    activeService.availabilityStatus === 'UNVERIFIED_AVAILABILITY' ? 'Unavailable (Unverified)' : 'Continue to sign in & review'}
                 </Button>
               </div>
             </div>

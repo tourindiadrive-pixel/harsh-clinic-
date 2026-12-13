@@ -162,3 +162,16 @@ export function generateCashfreeReference(utcDate: Date = new Date()): string {
     .toUpperCase();
   return `PG${yymmdd}_${hex}`;
 }
+
+// Example booking windows are relative to the clinic's business date, not the device timezone.
+export function upcomingClinicDates(now = Date.now()) {
+  return [1, 2, 3].map(days => {
+    const datePrefix = toKolkataBusinessDate(new Date(now + days * 86_400_000));
+    return { datePrefix, label: days === 1 ? `${datePrefix} (Tomorrow)` : datePrefix };
+  });
+}
+
+export function indianMobile(value: string) {
+  const digits = value.trim().replace(/^\+91[ -]?/, '').replace(/[ -]/g, '');
+  return /^[6-9]\d{9}$/.test(digits) ? digits : null;
+}

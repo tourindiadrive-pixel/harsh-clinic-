@@ -160,6 +160,7 @@ export interface SyntheticDiagnosticOrder {
   amountPaise: PaiseAmount;
   paidPaise: PaiseAmount;
   priceTaxSnapshot: PriceTaxSnapshot;
+  reportId?: string;
   reportState: 'NOT_GENERATED' | 'PENDING_VERIFICATION' | 'SYNTHETIC_SAMPLE_ONLY';
   isSynthetic: true;
 }

@@ -1,24 +1,26 @@
+import { patientsAhead, queueState, type QueueUpdates } from '../modules/queueSnapshot';
 import { useState } from 'react';
 import { ArrowLeft, Monitor, Volume2, VolumeX } from 'lucide-react';
-import { apiClient } from '../api/apiClient';
+import { SYNTHETIC_APPOINTMENTS } from '../modules/moduleRegistry';
 import { Button } from '../components/shared/Button';
 import { PrecureLogo } from '../components/shared/PrecureLogo';
 import { StatusChip } from '../components/shared/StatusChip';
 import { BRANCH_DEFINITIONS } from '../modules/moduleRegistry';
 import {
-  countActualPatientsAhead,
   formatQueueToken,
   sanitizePublicQueueEntry,
 } from '../modules/policyEngine';
-import { BranchId, UserRole } from '../types/domain';
+import { BranchId } from '../types/domain';
 
 interface QueueDisplayScreenProps {
+  queueStates: QueueUpdates;
   activeBranchScope: 'ALL' | BranchId;
   onSelectBranchScope: (scope: 'ALL' | BranchId) => void;
   onExitDisplay: () => void;
 }
 
 export function QueueDisplayScreen({
+  queueStates,
   activeBranchScope,
   onSelectBranchScope,
   onExitDisplay,
@@ -26,24 +28,17 @@ export function QueueDisplayScreen({
   const [speechLang, setSpeechLang] = useState<'en-IN' | 'hi-IN'>('en-IN');
   const [speechStatus, setSpeechStatus] = useState<string | null>(null);
 
-  const appointments = apiClient.getSyntheticAppointments(
-    activeBranchScope,
-    UserRole.PATIENT
+  const appointments = SYNTHETIC_APPOINTMENTS.filter(apt =>
+    (activeBranchScope === 'ALL' || apt.branchId === activeBranchScope) &&
+    ['WAITING', 'CHECKED_IN', 'CALLED'].includes(queueStates[apt.id] ?? queueState(apt.status))
   );
-
-  // Strictly sanitized public queue entries (zero patient names, zero phones, zero diagnoses)
-  const sanitizedEntries = appointments.map((apt, idx) => {
+  const sanitizedEntries = appointments.map(apt => {
+    const state = queueStates[apt.id] ?? queueState(apt.status);
     const token = formatQueueToken(apt.queueSequence);
-    const ahead = countActualPatientsAhead(
-      appointments.map((a) => ({
-        token: formatQueueToken(a.queueSequence),
-        isWaitingOrCheckedIn: true,
-      })),
-      token
-    );
+    const ahead = patientsAhead(appointments, apt, queueStates);
     const safe = sanitizePublicQueueEntry({
       token,
-      statusLabel: idx === 0 ? 'NOW CALLING' : 'WAITING',
+      statusLabel: state === 'CALLED' ? 'NOW CALLING' : state,
       patientsAhead: Math.max(0, ahead),
       patientName: 'WITHHELD',
       clinicalNotes: 'WITHHELD',
@@ -59,6 +54,7 @@ export function QueueDisplayScreen({
 
     return {
       ...safe,
+      sequenceScope: apt.practitionerId,
       roomLabel,
       branchLocality,
       practitionerLabel: apt.practitionerLabel,
@@ -85,8 +81,10 @@ export function QueueDisplayScreen({
           : `Token number ${token}, please proceed to ${room}.`;
       const utterance = new window.SpeechSynthesisUtterance(text);
       utterance.lang = speechLang;
+      utterance.onend = () => setSpeechStatus(`Announced ${token}.`);
+      utterance.onerror = () => setSpeechStatus('Announcement failed. Use the visual token display.');
+      setSpeechStatus(`Requesting announcement for ${token}…`);
       window.speechSynthesis.speak(utterance);
-      setSpeechStatus(`Announced ${token} in ${speechLang === 'hi-IN' ? 'Hindi' : 'English'}.`);
     } catch {
       setSpeechStatus('Speech output blocked by browser audio policy.');
     }
@@ -175,7 +173,7 @@ export function QueueDisplayScreen({
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
             {sanitizedEntries.map((item) => (
               <section
-                key={`${item.token}-${item.branchLocality}`}
+                key={`${item.token}-${item.sequenceScope}-${item.branchLocality}`}
                 className="rounded-2xl border border-[#C99A38]/40 bg-[#0D3466] p-6 space-y-4 flex flex-col justify-between"
               >
                 <div className="space-y-3">
@@ -199,6 +197,7 @@ export function QueueDisplayScreen({
 
                 <Button
                   variant="gold"
+                  disabled={item.statusLabel !== 'NOW CALLING'}
                   onClick={() => handleAnnounceToken(item.token, item.roomLabel)}
                   className="w-full"
                 >

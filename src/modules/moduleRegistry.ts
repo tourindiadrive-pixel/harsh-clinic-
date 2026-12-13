@@ -246,6 +246,12 @@ export const SYNTHETIC_RESOURCES: readonly PractitionerOrResource[] = [
   },
 ];
 
+// Linked synthetic identities; phone numbers and route parameters confer no authority.
+export const SYNTHETIC_FAMILY = [
+  { id: 'SYN-PAT-0412', relation: 'Self (Primary)', consentGrant: 'Owner Access' },
+  { id: 'SYN-PAT-0418', relation: 'Authorized Family Member A', consentGrant: 'Report & Booking Consent Active' },
+];
+
 export const SYNTHETIC_APPOINTMENTS: readonly SyntheticAppointment[] = [
   {
     id: 'APT-SYN-1001',
@@ -346,7 +352,7 @@ export const SYNTHETIC_DIAGNOSTIC_ORDERS: readonly SyntheticDiagnosticOrder[] = 
   {
     id: 'ORD-SYN-2001',
     branchId: BranchId.VAISHALI_NAGAR,
-    patientRef: 'SYN-PAT-0801',
+    patientRef: 'SYN-PAT-0412',
     labResourceId: 'res-syn-04',
     labResourceLabel: 'Synthetic Phlebotomy Bay 01 (Vaishali Nagar)',
     panelTitle: 'Synthetic Metabolic Panel (Dev Record)',
@@ -406,7 +412,7 @@ export const SYNTHETIC_DIAGNOSTIC_ORDERS: readonly SyntheticDiagnosticOrder[] = 
   {
     id: 'ORD-SYN-2003',
     branchId: BranchId.VAISHALI_NAGAR,
-    patientRef: 'SYN-PAT-0814',
+    patientRef: 'SYN-PAT-0418',
     labResourceId: 'res-syn-04',
     labResourceLabel: 'Synthetic Phlebotomy Bay 01 (Vaishali Nagar)',
     panelTitle: 'Synthetic Baseline Hematology (Dev Record)',

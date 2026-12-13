@@ -1,3 +1,4 @@
+import { useDialog } from '../components/shared/useDialog';
 import { useEffect, useState } from 'react';
 import { CheckCircle2, Lock, RotateCcw, ShieldAlert, UserPlus, X } from 'lucide-react';
 import { apiClient } from '../api/apiClient';
@@ -6,7 +7,7 @@ import { ScreenStateShell } from '../components/shared/ScreenStateShell';
 import { StatusChip } from '../components/shared/StatusChip';
 import { ROLE_DEFINITIONS } from '../core/auth';
 import { AppStructuredError, createCorrelationId } from '../core/errors';
-import { formatKolkataDateTime } from '../modules/sharedPolicies';
+import { formatKolkataDateTime, indianMobile } from '../modules/sharedPolicies';
 import {
   clearPendingBookingIntent,
   loadPendingBookingIntent,
@@ -43,20 +44,23 @@ export function LoginScreen({
     setPendingBooking(loadPendingBookingIntent());
   }, []);
 
+  const dialogRef = useDialog(isRegistrationOpen, () => setIsRegistrationOpen(false));
+  const [busy, setBusy] = useState(false);
   const handleGoogleLoginAttempt = async () => {
     setGatewayError(null);
     setVerifiedAuthSuccess(null);
-    setAuthNotice(
-      'Google OAuth is unconfigured in this isolated frontend sandbox. Selected booking remains preserved; use Role Preview or Restore Booking below.'
-    );
+    setAuthNotice(null);
+    if (busy) return;
+    setBusy(true);
     const res = await apiClient.requestWithTimeout('/api/v1/auth/google/start', {
       method: 'POST',
       idempotencyKey: createCorrelationId('auth_g'),
     });
+    setBusy(false);
     if (!res.ok) {
       setGatewayError(res.error);
     } else {
-      setVerifiedAuthSuccess('Google identity session verified by backend.');
+      setAuthNotice('Sign-in request started. Identity is not verified until the authentication callback completes.');
     }
   };
 
@@ -64,26 +68,31 @@ export function LoginScreen({
     e.preventDefault();
     setGatewayError(null);
     setVerifiedAuthSuccess(null);
-    const digits = regPhone.replace(/\D/g, '');
-    if (regName.trim().length < 2 || digits.length < 10) {
+    const digits = indianMobile(regPhone);
+    if (regName.trim().length < 2 || !digits) {
       setRegError('Enter full name (2+ chars) and a 10-digit Indian mobile number.');
       return;
     }
     setRegError(null);
+    if (busy) return;
+    setBusy(true);
     const res = await apiClient.requestWithTimeout('/api/v1/auth/register', {
       method: 'POST',
       idempotencyKey: createCorrelationId('auth_reg'),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fullName: regName.trim(), phone: digits }),
     });
     setIsRegistrationOpen(false);
+    setBusy(false);
     if (!res.ok) {
       setGatewayError(res.error);
       setAuthNotice(
-        `Registration inputs validated locally for ${regName.trim()} (+91 ${digits}); account persistence failed closed without FastAPI Identity API. Your booking selection stays preserved.`
+        `Registration inputs validated locally; account persistence failed closed. ${res.error.safeMessage} Your booking selection stays preserved.`
       );
       return;
     }
     setVerifiedAuthSuccess(
-      `Patient account registered and verified for ${regName.trim()}.`
+      'Registration request received. Complete identity verification before signing in.'
     );
   };
 
@@ -119,7 +128,7 @@ export function LoginScreen({
               <div className="font-bold text-[#082447]">
                 Saved Booking Preserved Across Authentication
               </div>
-              <div className="text-[#334E68] font-mono">
+              <div className="text-[#334E68] font-mono [overflow-wrap:anywhere]">
                 {pendingBooking.itemId} · {pendingBooking.branchId} · {pendingBooking.practitionerId} ·{' '}
                 {formatKolkataDateTime(pendingBooking.slotUtcIso)}
               </div>
@@ -128,13 +137,14 @@ export function LoginScreen({
                 {pendingBooking.rebookingConsent ? ' · 30d recall consent checked' : ''}
               </div>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2">
               <Button variant="gold" onClick={handleRestoreBooking}>
                 <RotateCcw className="w-4 h-4" aria-hidden="true" />
                 <span>Restore Booking ({pendingBooking.returnPath})</span>
               </Button>
               <Button
                 variant="outline"
+                disabled={pendingBooking.reconciliationRequired}
                 onClick={() => {
                   clearPendingBookingIntent();
                   setPendingBooking(null);
@@ -156,7 +166,7 @@ export function LoginScreen({
             </div>
 
             <div className="space-y-3">
-              <Button variant="primary" className="w-full" onClick={handleGoogleLoginAttempt}>
+              <Button variant="primary" className="w-full" disabled={busy} onClick={handleGoogleLoginAttempt}>
                 <Lock className="w-4 h-4" aria-hidden="true" />
                 <span>Continue with Google (Identity Gateway)</span>
               </Button>
@@ -194,15 +204,6 @@ export function LoginScreen({
               </Button>
             </div>
 
-            {authNotice && (
-              <div
-                role="status"
-                className="rounded-xl border border-[#FDE68A] bg-[#FFFBEB] p-3.5 text-xs text-[#78350F] flex items-start gap-2"
-              >
-                <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-                <span>{authNotice}</span>
-              </div>
-            )}
           </section>
 
           <section className="rounded-xl border border-[#E2DDD0] bg-white p-6 space-y-4">
@@ -282,7 +283,7 @@ export function LoginScreen({
 
       {isRegistrationOpen && (
         <div
-          role="dialog"
+          ref={dialogRef} role="dialog"
           aria-modal="true"
           aria-labelledby="registration-overlay-title"
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#082447]/65 backdrop-blur-xs"
@@ -357,7 +358,7 @@ export function LoginScreen({
                 >
                   Cancel
                 </Button>
-                <Button type="submit" variant="primary">
+                <Button disabled={busy} type="submit" variant="primary">
                   Validate Registration
                 </Button>
               </div>

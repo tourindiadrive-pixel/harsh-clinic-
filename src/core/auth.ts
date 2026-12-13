@@ -80,7 +80,7 @@ export const ROLE_DEFINITIONS: readonly RoleDefinition[] = [
 ];
 
 export function getRoleDefinition(role: UserRole): RoleDefinition {
-  return ROLE_DEFINITIONS.find((r) => r.role === role) ?? ROLE_DEFINITIONS[0];
+  return ROLE_DEFINITIONS.find((r) => r.role === role) ?? ROLE_DEFINITIONS.find(r => r.role === UserRole.PATIENT)!;
 }
 
 export function resolveAllowedBranchScope(
@@ -89,9 +89,7 @@ export function resolveAllowedBranchScope(
   assignedBranch: BranchId = BranchId.JHOTWARA
 ): 'ALL' | BranchId {
   const roleDef = getRoleDefinition(role);
-  if (!roleDef.canSwitchAllBranches && requestedScope === 'ALL') {
-    return role === UserRole.DOCTOR ? BranchId.JHOTWARA : assignedBranch;
-  }
+  if (!roleDef.canSwitchAllBranches) return assignedBranch;
   return requestedScope;
 }
 
@@ -111,13 +109,12 @@ export function canMutateBranchScope(params: {
   const isKnownBranch =
     params.targetBranchId === BranchId.JHOTWARA ||
     params.targetBranchId === BranchId.VAISHALI_NAGAR;
-  if (!isKnownBranch) {
+  if (!isKnownBranch || !ROLE_DEFINITIONS.some(r => r.role === params.actorRole)) {
     return false;
   }
   const roleDef = getRoleDefinition(params.actorRole);
   if (
     !roleDef.canSwitchAllBranches &&
-    params.assignedBranchId &&
     params.assignedBranchId !== params.targetBranchId
   ) {
     return false;

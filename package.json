@@ -8,29 +8,50 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test": "npm run build:test && mkdir -p test-results && node --import tsx --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./tests/report.mjs --test-reporter-destination=stdout tests/*/*.test.ts",
+    "build:test": "VITE_FASTAPI_BASE_URL= vite build --mode test",
+    "test:unit": "tsx --test tests/unit/*.test.ts tests/security/*.test.ts",
+    "test:integration": "tsx --test tests/integration/*.test.ts",
+    "test:api": "tsx --test tests/api/*.test.ts",
+    "test:database": "tsx --test tests/database/*.test.ts",
+    "test:browser": "npm run build:test && tsx --test tests/browser/*.test.ts",
+    "verify:local": ".venv/bin/python tests/backend/evidence.py",
+    "test:rollback": "PYTEST_ADDOPTS='-k test_legacy_roundtrip' node tests/backend/run.mjs",
+    "test:drill": "PYTEST_ADDOPTS='-k \"test_release or test_pos_distinct_streams or test_clinical_private_release\"' node tests/backend/run.mjs --restore",
+    "test:backend": "node tests/backend/run.mjs"
   },
   "dependencies": {
+    "@cashfreepayments/cashfree-js": "1.0.7",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
+    "@fontsource-variable/plus-jakarta-sans": "^5.3.1",
+    "@fontsource-variable/public-sans": "^5.3.1",
     "@google/genai": "^2.4.0",
     "@tailwindcss/vite": "^4.3.3",
     "@vitejs/plugin-react": "^6.1.1",
+    "dotenv": "^17.2.3",
+    "express": "^4.21.2",
     "lucide-react": "^0.546.0",
+    "motion": "^12.23.24",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "vite": "^8.3.0",
-    "express": "^4.21.2",
-    "dotenv": "^17.2.3",
-    "motion": "^12.23.24"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@sparticuz/chromium": "^158.0.1",
+    "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
-    "esbuild": "^0.25.0",
+    "embedded-postgres": "^17.12.0-beta.19",
+    "esbuild": "^0.28.2",
+    "pg": "^8.23.1",
+    "playwright-core": "^1.66.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
-    "typescript": "^7.0.2",
-    "@types/express": "^4.17.21"
+    "typescript": "^7.0.2"
   }
 }

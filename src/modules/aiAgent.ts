@@ -1,9 +1,12 @@
-import { apiClient } from '../api/apiClient';
-import { createCorrelationId } from '../core/errors';
-import { CentralCatalogueItem, CENTRAL_CATALOGUE_ITEMS } from './centralCatalogue';
-import { BRANCH_DEFINITIONS, SYNTHETIC_RESOURCES } from './moduleRegistry';
-import { reserveSlotViaUnifiedEngine } from './appWorkflows';
-import { BranchId, PaymentAllocationMode, UserRole } from '../types/domain';
+import { CENTRAL_CATALOGUE_ITEMS } from './centralCatalogue';
+import type { Command } from './mcpContract';
+import type { createMcpGateway } from './mcpGateway';
+
+// Bound by a trusted host, never deserialized from chat or toolPayload.
+export interface AgentBooking {
+  gateway: ReturnType<typeof createMcpGateway>;
+  approvedBooking: Extract<Command, { toolName: 'book_appointment' }>;
+}
 
 export type AgentLanguage = 'en' | 'hi' | 'hinglish';
 
@@ -25,67 +28,19 @@ export interface AgentIntentResult {
 /**
  * Professional AI Receptionist (Agent.md Compliance)
  * Administrative assistant supporting Hindi, Hinglish, and English.
- * Reuses the unified backend reservation & inquiry engines.
+ * Only host-approved reservations use the shared booking gateway.
  * Strictly forbids diagnosis, prescriptions, or unverified success claims.
  */
 export async function processAgentUtterance(
   utterance: string,
   language: AgentLanguage,
-  pendingConfirmation: Record<string, unknown> | null
+  pendingConfirmation: Record<string, unknown> | null,
+  booking?: AgentBooking
 ): Promise<AgentIntentResult> {
-  const text = utterance.trim().toLowerCase();
-
-  // Handle explicit confirmation if pending
-  if (pendingConfirmation) {
-    if (text.includes('yes') || text.includes('haan') || text.includes('confirm') || text.includes('sahi hai')) {
-      const action = pendingConfirmation.action as string;
-      if (action === 'book') {
-        const item = pendingConfirmation.item as CentralCatalogueItem;
-        const branchId = pendingConfirmation.branchId as BranchId;
-        const res = await reserveSlotViaUnifiedEngine({
-          channel: 'PUBLIC_WEB',
-          actorRole: UserRole.PATIENT,
-          branchId,
-          assignedBranchId: branchId,
-          item,
-          resourceId: SYNTHETIC_RESOURCES[0].id,
-          patientId: 'SYN-PAT-AGENT-01',
-          slotStartUtcIso: '2026-12-13T04:00:00.000Z',
-          durationMinutes: 30,
-          paymentMode: PaymentAllocationMode.CASHFREE_ONLINE_30,
-          rebookingAfter30DaysConsent: false,
-          idempotencyKey: createCorrelationId('agent_book'),
-        });
-        if (!res.ok) {
-          return {
-            replyText:
-              language === 'hi'
-                ? `क्षमा करें, बुकिंग सुरक्षित नहीं हो सकी: ${res.error.safeMessage}`
-                : language === 'hinglish'
-                  ? `Sorry, booking complete nahi ho saki: ${res.error.safeMessage}`
-                  : `Sorry, booking could not be completed: ${res.error.safeMessage}`,
-          };
-        }
-        return {
-          replyText:
-            language === 'hi'
-              ? 'बधाई हो! आपकी अपॉइंटमेंट सफलतापूर्वक बुक हो गई है। कृपया पेशेंट पोर्टल देखें।'
-              : language === 'hinglish'
-                ? 'Aapki appointment successfully book ho gayi hai! Details Patient Portal par check karein.'
-                : 'Your appointment has been successfully booked and confirmed by the server.',
-        };
-      }
-    } else {
-      return {
-        replyText:
-          language === 'hi'
-            ? 'कारवाई रद्द कर दी गई है। मैं आपकी और किस प्रकार सहायता कर सकता हूँ?'
-            : language === 'hinglish'
-              ? 'Action cancel kar diya gaya hai. Main aapki aur kya madad kar sakta hoon?'
-              : 'Action cancelled. How else can I assist you today?',
-      };
-    }
+  if (typeof utterance !== 'string' || !['hi', 'en', 'hinglish'].includes(language)) {
+    return { replyText: 'Please contact the clinic desk.' };
   }
+  const text = utterance.trim().toLowerCase();
 
   // Emergency Triage
   if (text.includes('emergency') || text.includes('heart attack') || text.includes('accident') || text.includes('सांस नहीं')) {
@@ -99,30 +54,37 @@ export async function processAgentUtterance(
     };
   }
 
+  // Chat text alone cannot authorize a mutation. The host must already have
+  // captured explicit approval for the exact hold, patient and quote.
+  if (utterance.length > 512 || (pendingConfirmation &&
+      (Object.keys(pendingConfirmation).length !== 1 || !Object.hasOwn(pendingConfirmation, 'action') || pendingConfirmation.action !== 'book'))) {
+    return { replyText: 'No action taken. Please use the patient portal.' };
+  }
+  if (pendingConfirmation?.action === 'book') {
+    if (!['yes', 'haan', 'confirm', 'sahi hai', 'हाँ'].includes(text)) {
+      return { replyText: language === 'hi' ? 'कोई बुकिंग नहीं की गई।' :
+        language === 'hinglish' ? 'Booking nahi ki gayi.' : 'No booking was made.' };
+    }
+    if (booking?.approvedBooking.toolName === 'book_appointment') {
+      const result = await booking.gateway.executeTool(booking.approvedBooking);
+      if (result.ok && 'accepted' in result.data && result.data.accepted) {
+        return { replyText: language === 'hi' ? 'बुकिंग अनुरोध स्वीकार हुआ। पेशेंट पोर्टल देखें।' :
+          language === 'hinglish' ? 'Booking request accept hui. Patient Portal check karein.' :
+            'Booking request accepted. Check the patient portal for its status.' };
+      }
+    }
+    return { replyText: language === 'hi' ? 'कृपया पेशेंट पोर्टल में बुकिंग की जाँच करें।' :
+      language === 'hinglish' ? 'Please Patient Portal mein booking check karein.' :
+        'I cannot verify a booking here. Please check the patient portal.' };
+  }
+
   // Services & Packages Info
   if (text.includes('service') || text.includes('test') || text.includes('package') || text.includes('price') || text.includes('rate') || text.includes('फीस') || text.includes('जांच')) {
-    const matchedService = CENTRAL_CATALOGUE_ITEMS.find((c) =>
-      text.includes(c.title.toLowerCase()) || text.includes(c.id.toLowerCase())
-    );
-    if (matchedService) {
-      return {
-        replyText:
-          language === 'hi'
-            ? `${matchedService.title} (${matchedService.id}) उपलब्ध है। मूल्य: ${matchedService.pricePaise ? `₹${matchedService.pricePaise / 100}` : 'संपर्क करें'}. क्या आप इसे बुक करना चाहते हैं?`
-            : language === 'hinglish'
-              ? `${matchedService.title} available hai. Price: ${matchedService.pricePaise ? `₹${matchedService.pricePaise / 100}` : 'Contact for pricing'}. Kya aap book karna chahte hain?`
-              : `${matchedService.title} is available. Price: ${matchedService.pricePaise ? `₹${matchedService.pricePaise / 100}` : 'Contact for pricing'}. Would you like to book this?`,
-        requiresConfirmation: true,
-        toolPayload: { action: 'book', item: matchedService, branchId: BranchId.VAISHALI_NAGAR },
-      };
-    }
+    // A sample catalogue is not evidence of branch availability or an approved quote.
     return {
-      replyText:
-        language === 'hi'
-          ? 'PRECURE में हमारे पास 8 प्रमुख लैब टेस्ट, वेलनेस पैकेज (₹1,399 से शुरू) और आहार परामर्श उपलब्ध हैं। आप किस जाँच के बारे में जानना चाहते हैं?'
-          : language === 'hinglish'
-            ? 'PRECURE mein 8 core lab tests, Wellness packages (starting ₹1,399) aur diet consultations available hain. Aap kaunsi test ya package ke baare mein jaanna chahte hain?'
-            : 'PRECURE offers 8 core lab tests, Wellness packages starting at ₹1,399, and expert diet consultations. Which test or package would you like to explore?',
+      replyText: language === 'hi' ? 'वर्तमान सेवाएँ और शुल्क क्लिनिक के बुकिंग पेज पर देखें।' :
+        language === 'hinglish' ? 'Current services aur fees clinic ke booking page par dekhein.' :
+          'Please check the clinic booking page for current services and prices.',
     };
   }
 
@@ -137,7 +99,7 @@ export async function processAgentUtterance(
             ? `Kya aap ${defaultItem.title} (Vaishali Nagar / Jhotwara) ke liye appointment book karna chahte hain?`
             : `Would you like to book an appointment for ${defaultItem.title} at Vaishali Nagar or Jhotwara?`,
       requiresConfirmation: true,
-      toolPayload: { action: 'book', item: defaultItem, branchId: BranchId.VAISHALI_NAGAR },
+      toolPayload: { action: 'book' },
     };
   }
 
@@ -158,10 +120,10 @@ export async function processAgentUtterance(
     return {
       replyText:
         language === 'hi'
-          ? 'मैं आपकी कॉल को हमारे मानव सहायता डेस्क (Front Desk) पर स्थानांतरित कर रहा हूँ। कृपया प्रतीक्षा करें।'
+          ? 'कृपया क्लिनिक के सहायता डेस्क से सीधे संपर्क करें।'
           : language === 'hinglish'
-            ? 'Main aapki call ko front desk human support par transfer kar raha hoon. Kripya wait karein.'
-            : 'Connecting you to human support at our front desk. Please hold.',
+            ? 'Kripya clinic ke front desk se seedha contact karein.'
+            : 'Please contact the clinic desk directly. I cannot transfer calls.',
     };
   }
 

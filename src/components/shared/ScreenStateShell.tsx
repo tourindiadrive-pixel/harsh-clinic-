@@ -226,7 +226,7 @@ export function ScreenStateShell({
           <div className="flex items-start gap-3">
             <ShieldAlert className="w-5 h-5 text-[#7F1D1D] shrink-0 mt-0.5" aria-hidden="true" />
             <div className="space-y-1 text-xs">
-              <div className="font-mono font-semibold text-[#7F1D1D]">
+              <div className="font-mono font-semibold text-[#7F1D1D] [overflow-wrap:anywhere]">
                 {liveError
                   ? `[${liveError.code} · HTTP ${liveError.httpStatus} · ${liveError.correlationId}]`
                   : '[BACKEND_NOT_CONFIGURED · HTTP 503 · Sandbox Contract State]'}
@@ -247,7 +247,7 @@ export function ScreenStateShell({
             className="min-h-[40px] px-4 py-2 text-xs shrink-0"
           >
             <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Retry</span>
+            <span>{liveError ? 'Dismiss error' : 'Retry'}</span>
           </Button>
         </div>
       )}
@@ -289,7 +289,7 @@ export function ScreenStateShell({
           </div>
         </div>
       ) : (
-        children
+        <fieldset disabled={isEffectiveOffline} className="contents">{children}</fieldset>
       )}
     </div>
   );

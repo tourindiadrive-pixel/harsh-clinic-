@@ -352,3 +352,17 @@ test('R7: SSRF/XSS URL guard, CORS allowlist, HMAC webhook verification, rate li
   assert.ok(scanTextForForbiddenSecrets('VITE_CASHFREE_SECRET=abc').includes('BROWSER_SECRET_PREFIX'));
   assert.equal(SEVEN_SCENARIO_SAFEGUARDS.length, 7);
 });
+
+test('notification hook cannot dispatch inline even when a transport is supplied', async () => {
+  const calls: string[] = [];
+  const receipt = await executeCoreFlowWithAsyncNotification({
+    commitCoreMutation: async () => calls.push('commit'),
+    enqueueNotificationOutbox: async () => {
+      calls.push('enqueue');
+      return { eventKey: 'local-event' };
+    },
+    dispatchNotificationInlineBestEffort: async () => { calls.push('send'); },
+  });
+  assert.deepEqual(calls, ['commit', 'enqueue']);
+  assert.equal(receipt.notificationDeferredToWorker, true);
+});

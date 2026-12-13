@@ -175,3 +175,15 @@ test('clinical diagnostic referral and sequential lab workflow keep collection i
   assert.equal(independentProcess.allowed, true);
   assert.equal(independentProcess.data?.paymentAndCollectionIndependent, true);
 });
+
+test('clinical preview denies patient stage changes and ambiguous referral panels', () => {
+  for (const selectedTestIds of [['A', 'A'], [' '], Array.from({ length: 13 }, (_, i) => `S${i}`)]) {
+    assert.equal(evaluateDoctorDiagnosticReferral({
+      selectedTestIds, patientAcceptedInternalLab: true, prescriptionSigned: true,
+    }).allowed, false);
+  }
+  assert.equal(evaluateLabStageTransition({
+    actorRole: UserRole.PATIENT, currentStage: 'ORDERED', targetStage: 'BARCODE_COLLECTED',
+    barcodeAssigned: true, paymentCollectedOrWaived: true,
+  }).allowed, false);
+});

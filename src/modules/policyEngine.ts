@@ -1,11 +1,6 @@
 import { canMutateBranchScope, getRoleDefinition } from '../core/auth';
 import { AppStructuredError, createStructuredError } from '../core/errors';
-import {
-  AppointmentStatus,
-  BusinessRuleInvariant,
-  PaymentAllocationMode,
-  UserRole,
-} from '../types/domain';
+import { AppointmentStatus, BusinessRuleInvariant, PaymentAllocationMode, UserRole } from '../types/domain';
 import {
   ApiRequestContext,
   CreateAppointmentCommand,
@@ -52,15 +47,18 @@ export const CENTRALIZED_POLICY_CONFIG: CentralizedPolicyConfig = {
       proposedConfiguration: '60-minute appointment reminder + optional 30-minute live-queue update',
       approvalStatus: 'PENDING_OWNER_APPROVAL',
       productionActivationBlocked: true,
-      blockingReason: 'PATHLAB baseline specifies 30 minutes while clinic request specifies 1 hour; owner approval required before production.',
+      blockingReason:
+        'PATHLAB baseline specifies 30 minutes while clinic request specifies 1 hour; owner approval required before production.',
     },
     {
       id: 'DEC-02',
       title: 'Busy-Slot Advance Thresholds & Delay Alert Threshold',
-      proposedConfiguration: 'Configurable busy-slot advance snapshot + configurable delay threshold (default 15m)',
+      proposedConfiguration:
+        'Configurable busy-slot advance snapshot + configurable delay threshold (default 15m)',
       approvalStatus: 'PENDING_OWNER_APPROVAL',
       productionActivationBlocked: true,
-      blockingReason: 'Requires owner configuration of eligible busy-slot windows and clinic delay notification threshold.',
+      blockingReason:
+        'Requires owner configuration of eligible busy-slot windows and clinic delay notification threshold.',
     },
     {
       id: 'DEC-03',
@@ -68,15 +66,18 @@ export const CENTRALIZED_POLICY_CONFIG: CentralizedPolicyConfig = {
       proposedConfiguration: 'Configurable tax basis points per service category (no blanket GST)',
       approvalStatus: 'PENDING_ACCOUNTANT_APPROVAL',
       productionActivationBlocked: true,
-      blockingReason: 'Tax rules remain blocked until accountant approves applicable medical/diagnostic tax configuration.',
+      blockingReason:
+        'Tax rules remain blocked until accountant approves applicable medical/diagnostic tax configuration.',
     },
     {
       id: 'DEC-04',
       title: 'Optional Clinical Modules & Vaishali Nagar Entity Scope',
-      proposedConfiguration: 'Gated optional clinical modules + confirmed Jhotwara/Vaishali Nagar service mapping',
+      proposedConfiguration:
+        'Gated optional clinical modules + confirmed Jhotwara/Vaishali Nagar service mapping',
       approvalStatus: 'PENDING_CLINICAL_REVIEW',
       productionActivationBlocked: true,
-      blockingReason: 'Optional clinical modules remain gated until reviewed; Vaishali Nagar PRECURE legal entity & availability unconfirmed.',
+      blockingReason:
+        'Optional clinical modules remain gated until reviewed; Vaishali Nagar PRECURE legal entity & availability unconfirmed.',
     },
   ],
 };
@@ -182,7 +183,11 @@ export function validateHoldConfirmation(params: {
   const expiresMs = Date.parse(params.holdExpiresAtUtc);
   const confirmedMs = Date.parse(params.paymentConfirmedAtUtc);
   if (Number.isNaN(expiresMs) || Number.isNaN(confirmedMs)) {
-    return { allowed: false, code: 'INVALID_TIMESTAMP', reason: 'Hold or payment timestamp is invalid.' };
+    return {
+      allowed: false,
+      code: 'INVALID_TIMESTAMP',
+      reason: 'Hold or payment timestamp is invalid.',
+    };
   }
   if (confirmedMs > expiresMs) {
     return {
@@ -198,15 +203,26 @@ export function validateHoldConfirmation(params: {
       reason: 'Remaining 30-minute capacity is exhausted; cannot confirm slot.',
     };
   }
-  return { allowed: true, code: 'HOLD_CONFIRMED', reason: 'Hold valid within capacity.' };
+  return {
+    allowed: true,
+    code: 'HOLD_CONFIRMED',
+    reason: 'Hold valid within capacity.',
+  };
 }
 
 export function validateCapacityChange(params: {
   existingConfirmedCount: number;
   newCapacity: number;
-}): PolicyEvaluationResult<{ silentlyCancelledCount: 0; overCapacityCount: number }> {
+}): PolicyEvaluationResult<{
+  silentlyCancelledCount: 0;
+  overCapacityCount: number;
+}> {
   if (!Number.isInteger(params.newCapacity) || params.newCapacity < 0) {
-    return { allowed: false, code: 'INVALID_CAPACITY', reason: 'New capacity must be a non-negative integer.' };
+    return {
+      allowed: false,
+      code: 'INVALID_CAPACITY',
+      reason: 'New capacity must be a non-negative integer.',
+    };
   }
   const overCapacityCount = Math.max(0, params.existingConfirmedCount - params.newCapacity);
   return {
@@ -268,12 +284,24 @@ export function evaluatePatientCancellation(params: {
         reason: 'Partial refund exceeds remaining refundable amount.',
       };
     }
+    if (refundedSoFar > 0 || partial === 0 || partial === remainingRefundable) {
+      return {
+        allowed: false,
+        code: 'INVALID_PARTIAL_REFUND',
+        reason:
+          'Only one positive partial refund below the paid amount is allowed. Request the full balance otherwise.',
+      };
+    }
   }
 
   const startMs = Date.parse(params.appointmentStartUtc);
   const cancelMs = Date.parse(params.cancelledAtUtc);
   if (Number.isNaN(startMs) || Number.isNaN(cancelMs)) {
-    return { allowed: false, code: 'INVALID_TIMESTAMP', reason: 'Invalid start or cancellation timestamp.' };
+    return {
+      allowed: false,
+      code: 'INVALID_TIMESTAMP',
+      reason: 'Invalid start or cancellation timestamp.',
+    };
   }
 
   const cutoffMs = CENTRALIZED_POLICY_CONFIG.cancellationRefundCutoffHours * 60 * 60 * 1000;
@@ -290,6 +318,14 @@ export function evaluatePatientCancellation(params: {
         refundablePaise: amount,
         requiresConfirmation: false,
       },
+    };
+  }
+
+  if (params.requestedPartialRefundPaise !== undefined) {
+    return {
+      allowed: false,
+      code: 'LATE_PARTIAL_BLOCKED',
+      reason: 'No partial adjustment inside the cutoff.',
     };
   }
 
@@ -318,7 +354,8 @@ export function evaluatePatientCancellation(params: {
   return {
     allowed: true,
     code: 'ZERO_AUTO_REFUND_LT_5H',
-    reason: 'Cancelled < 5 hours before start: zero automatic refund; explicit patient confirmation required.',
+    reason:
+      'Cancelled < 5 hours before start: zero automatic refund; explicit patient confirmation required.',
     data: {
       refundStatus: 'ZERO_AUTOMATIC_REFUND',
       refundablePaise: 0,
@@ -365,7 +402,11 @@ export function evaluateDoctorUnavailableAction(params: {
   const markedMs = Date.parse(params.unavailableMarkedAtUtc);
   const nowMs = Date.parse(params.nowUtc);
   if (Number.isNaN(markedMs) || Number.isNaN(nowMs)) {
-    return { allowed: false, code: 'INVALID_TIMESTAMP', reason: 'Invalid unavailability timestamp.' };
+    return {
+      allowed: false,
+      code: 'INVALID_TIMESTAMP',
+      reason: 'Invalid unavailability timestamp.',
+    };
   }
 
   const autoRefundMs = CENTRALIZED_POLICY_CONFIG.doctorUnavailableAutoRefundHours * 60 * 60 * 1000;
@@ -435,7 +476,7 @@ export interface WaitingQueueMember {
  */
 export function countActualPatientsAhead(
   orderedQueue: readonly WaitingQueueMember[],
-  targetToken: string
+  targetToken: string,
 ): number {
   let ahead = 0;
   for (const item of orderedQueue) {
@@ -472,7 +513,11 @@ export function validateEmergencyPriority(params: {
       reason: 'Emergency queue priority requires a documented authorization reason.',
     };
   }
-  return { allowed: true, code: 'EMERGENCY_PRIORITY_AUTHORIZED', reason: 'Emergency priority authorized.' };
+  return {
+    allowed: true,
+    code: 'EMERGENCY_PRIORITY_AUTHORIZED',
+    reason: 'Emergency priority authorized.',
+  };
 }
 
 export interface PublicQueueDisplayItem {
@@ -505,6 +550,18 @@ export function evaluateDelayEvent(params: {
   configuredThresholdMinutes: number;
   thresholdConfiguredByOwner: boolean;
 }): PolicyEvaluationResult<{ shouldEmitDelayEvent: boolean }> {
+  if (
+    !Number.isSafeInteger(params.actualDelayMinutes) ||
+    params.actualDelayMinutes < 0 ||
+    params.actualDelayMinutes > 180
+  ) {
+    return {
+      allowed: false,
+      code: 'INVALID_DELAY',
+      reason: 'Enter a whole delay from 0 to 180 minutes.',
+      data: { shouldEmitDelayEvent: false },
+    };
+  }
   if (!params.thresholdConfiguredByOwner) {
     return {
       allowed: false,
@@ -518,7 +575,7 @@ export function evaluateDelayEvent(params: {
     allowed: true,
     code: exceed ? 'DELAY_EVENT_TRIGGERED' : 'WITHIN_DELAY_THRESHOLD',
     reason: exceed
-      ? 'Actual delay exceeds configured threshold; delay notification queued.'
+      ? 'Delay exceeds the threshold. Delivery requires a configured notification worker.'
       : 'Delay within configured threshold.',
     data: { shouldEmitDelayEvent: exceed },
   };
@@ -534,11 +591,16 @@ export function evaluateRecallEligibility(params: {
       return {
         allowed: false,
         code: 'RECALL_30D_GATE_FAILED',
-        reason: 'Recall after 30 days requires explicit patient consent and clinician-approved appropriateness.',
+        reason:
+          'Recall after 30 days requires explicit patient consent and clinician-approved appropriateness.',
       };
     }
   }
-  return { allowed: true, code: 'RECALL_ELIGIBLE', reason: 'Recall meets consent and appropriateness rules.' };
+  return {
+    allowed: true,
+    code: 'RECALL_ELIGIBLE',
+    reason: 'Recall meets consent and appropriateness rules.',
+  };
 }
 
 export function evaluateFeedbackSubmission(params: {
@@ -567,7 +629,11 @@ export function evaluateFeedbackSubmission(params: {
       reason: 'Feedback is limited to once per completed visit.',
     };
   }
-  return { allowed: true, code: 'FEEDBACK_ACCEPTED', reason: 'Feedback eligible under privacy/abuse moderation.' };
+  return {
+    allowed: true,
+    code: 'FEEDBACK_ACCEPTED',
+    reason: 'Feedback eligible under privacy/abuse moderation.',
+  };
 }
 
 export function evaluateMarketingAnnouncement(params: {
@@ -579,10 +645,15 @@ export function evaluateMarketingAnnouncement(params: {
     return {
       allowed: false,
       code: 'MARKETING_CONSENT_REQUIRED',
-      reason: 'VIP/bulk announcements require explicit marketing consent, active opt-in, and an opt-out mechanism.',
+      reason:
+        'VIP/bulk announcements require explicit marketing consent, active opt-in, and an opt-out mechanism.',
     };
   }
-  return { allowed: true, code: 'ANNOUNCEMENT_ELIGIBLE', reason: 'Marketing consent and opt-out verified.' };
+  return {
+    allowed: true,
+    code: 'ANNOUNCEMENT_ELIGIBLE',
+    reason: 'Marketing consent and opt-out verified.',
+  };
 }
 
 export function evaluateIncentivePolicy(params: {
@@ -595,7 +666,11 @@ export function evaluateIncentivePolicy(params: {
       reason: 'Loyalty, tips, and staff targets cannot incentivize unnecessary care or referrals.',
     };
   }
-  return { allowed: true, code: 'NON_CLINICAL_INCENTIVE_VALID', reason: 'Non-clinical incentive compliant.' };
+  return {
+    allowed: true,
+    code: 'NON_CLINICAL_INCENTIVE_VALID',
+    reason: 'Non-clinical incentive compliant.',
+  };
 }
 
 export function evaluateTaxConfiguration(params: {
@@ -617,14 +692,22 @@ export function evaluateTaxConfiguration(params: {
       reason: 'Tax configuration blocked from production until approved by an accountant.',
     };
   }
-  if (!Number.isInteger(params.rateBasisPoints) || params.rateBasisPoints < 0 || params.rateBasisPoints > 2800) {
+  if (
+    !Number.isInteger(params.rateBasisPoints) ||
+    params.rateBasisPoints < 0 ||
+    params.rateBasisPoints > 2800
+  ) {
     return {
       allowed: false,
       code: 'INVALID_TAX_BASIS_POINTS',
       reason: 'Tax rate basis points out of valid range.',
     };
   }
-  return { allowed: true, code: 'TAX_CONFIG_VALID', reason: 'Accountant-approved tax rule active.' };
+  return {
+    allowed: true,
+    code: 'TAX_CONFIG_VALID',
+    reason: 'Accountant-approved tax rule active.',
+  };
 }
 
 export function evaluateClinicalAmendment(params: {
@@ -643,10 +726,15 @@ export function evaluateClinicalAmendment(params: {
     return {
       allowed: false,
       code: 'AMENDMENT_SIGNATURE_AND_REASON_REQUIRED',
-      reason: 'Clinical record amendments must be signed by an authorized clinician and audited with a reason.',
+      reason:
+        'Clinical record amendments must be signed by an authorized clinician and audited with a reason.',
     };
   }
-  return { allowed: true, code: 'CLINICAL_AMENDMENT_SIGNED', reason: 'Clinical amendment signed and audited.' };
+  return {
+    allowed: true,
+    code: 'CLINICAL_AMENDMENT_SIGNED',
+    reason: 'Clinical amendment signed and audited.',
+  };
 }
 
 // -----------------------------------------------------------------------------
@@ -700,8 +788,7 @@ export function validateMutationContext(params: {
     return createStructuredError({
       code: 'VALIDATION_ERROR',
       httpStatus: 400,
-      safeMessage:
-        'Mutation requires a valid Idempotency-Key (8-128 characters: alphanumeric, _, ., :, -).',
+      safeMessage: 'Mutation requires a valid Idempotency-Key (8-128 characters: alphanumeric, _, ., :, -).',
       retryable: false,
       correlationId,
       context: { branchId: context.branchId },
@@ -713,7 +800,7 @@ export function validateMutationContext(params: {
 
 export function validateAppointmentMutation(
   command: CreateAppointmentCommand,
-  correlationId: string
+  correlationId: string,
 ): AppStructuredError | null {
   const endpoint = getEndpointContract('API-03');
   const allowedRoles = endpoint?.allowedRoles ?? [
@@ -761,11 +848,13 @@ export function validateAppointmentMutation(
     return createStructuredError({
       code: 'UNAUTHORIZED',
       httpStatus: 403,
-      safeMessage:
-        'Offline authorized cash payments require Super Admin, Admin, or authorized Staff.',
+      safeMessage: 'Offline authorized cash payments require Super Admin, Admin, or authorized Staff.',
       retryable: false,
       correlationId,
-      context: { actorRole: command.context.actorRole, branchId: command.context.branchId },
+      context: {
+        actorRole: command.context.actorRole,
+        branchId: command.context.branchId,
+      },
     });
   }
 
@@ -785,7 +874,10 @@ export function validateAppointmentMutation(
         safeMessage: recallCheck.reason,
         retryable: false,
         correlationId,
-        context: { branchId: command.context.branchId, policyCode: recallCheck.code },
+        context: {
+          branchId: command.context.branchId,
+          policyCode: recallCheck.code,
+        },
       });
     }
   }
@@ -795,7 +887,7 @@ export function validateAppointmentMutation(
 
 export function validateDiagnosticOrderMutation(
   command: CreateDiagnosticOrderCommand,
-  correlationId: string
+  correlationId: string,
 ): AppStructuredError | null {
   const endpoint = getEndpointContract('API-04');
   const allowedRoles = endpoint?.allowedRoles ?? [
@@ -849,14 +941,15 @@ export function validateDiagnosticOrderMutation(
     return createStructuredError({
       code: 'UNAUTHORIZED',
       httpStatus: 403,
-      safeMessage:
-        'Offline authorized cash payments require Super Admin, Admin, or authorized Staff.',
+      safeMessage: 'Offline authorized cash payments require Super Admin, Admin, or authorized Staff.',
       retryable: false,
       correlationId,
-      context: { actorRole: command.context.actorRole, branchId: command.context.branchId },
+      context: {
+        actorRole: command.context.actorRole,
+        branchId: command.context.branchId,
+      },
     });
   }
 
   return null;
 }
-

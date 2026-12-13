@@ -1,5 +1,25 @@
 # PRECURE Healthcare — Seven-Scenario Production Engineering Audit (`R1`–`R7`)
 
+**Current scope:** The original matrix below is historical. [S12](tracking/S12.md) adds a local PostgreSQL recovery drill, bounded HTTP workload, response headers and CI evidence checks. [Release runbook](RELEASE_RUNBOOK.md) lists the remaining hosted requirements. R1–R7 staging acceptance remains NOT_VERIFIED.
+
+## S14 extensions
+
+[S14](tracking/S14.md) retains the seven S13 groups and adds intercepted stale-order/refund reads and discrepancy audits (R2–R3), committed branch invalidation, resync and no-stream polling (R4), a dry-run retry audit (R5), plus encrypted local retrieval, single-use races and authorization changes (R6–R7). The S13 disabled-storage test remains mandatory. A synthetic Alembic round trip and cold-copy restore do not prove that actual legacy exports, patient identity decisions, report objects or managed backups reconcile.
+
+## S13 local reliability scenarios
+
+These are the S13 acceptance IDs, not a renumbering of the historical prototype matrix below. Each row refers to test cases within the combined run, not seven additional passes. See [S13](tracking/S13.md) for the revision and artifacts. Local HTTP uses Uvicorn and migrated PostgreSQL; merchant responses, delivery, storage and browser fault injection are synthetic. **Production and staging: NOT_VERIFIED.**
+
+| S13 | Local evidence under `tests/backend/` | Remaining boundary |
+|---|---|---|
+| R1 · competing checkout and repeat submit | `test_runtime.py::test_t01_twenty_parallel_http_requests`: 20 contenders per step, one hold and one pending appointment, identical replay, altered payload rejected. `test_sandbox_payments.py` covers browser checkout and concurrent capture. | Merchant checkout and deployed contention. |
+| R2 · delayed, duplicate and reordered payment | `test_sandbox_payments.py`: concurrent replay, stale failure after success, timeout paid sync, expired capture and rollback. Server evidence controls capacity, not the SDK. | Actual signed callbacks, restart and ledger reconciliation. |
+| R3 · recovery during checkout or visit changes | `test_zconnected.py`: move a quoted visit from 5h + 60s to 5h − 1s, reject the stale quote, require explicit zero and check no refund. Desk unavailability → patient replacement in Chromium. `test_workflow_refunds.py`: move vs full refund, failed replacement rollback, due choice tick. | Real scheduler and payout. The patient decision deadline and the ordinary cancellation cutoff are separate. |
+| R4 · Call Next | `test_workspace.py::test_workspace_call_next_race`: checked-in priority, ahead count, stale version, wrong lane, unavailable practitioner, four callers (one 200, three 409), active visit blocks the next. `test_zconnected.py` completes the visit through the desk. | SSE replay, site-wide roster changes and deployed concurrency. |
+| R5 · worker interruption | `test_notifications.py::test_notifications_process_exit_after_dry_run_before_ack`: child exits after durable receipt, lease expires, recovery without a second receipt. Also checks fencing, suppression and retry exhaustion. Connected preference → dry-run reminder in `test_zconnected.py`. | This is not exactly-once external delivery. Provider and scheduler proof still required. |
+| R6 · consent and isolation | `test_clinical.py`: choice revocation, signer/role denial, family consent change during signing, release binding and patient isolation. Workspace and Chromium tests cover scoped lab lists and disabled download. | Deployed identity, private storage and PATHLAB. |
+| R7 · offline and unavailable APIs | `test_zconnected.py` and `workspace.mjs`: browser offline hides CRM/export, intercepted settlement 500 produces no receipt, reload and retry produce one invoice, intercepted session 503 hides CRM, real disabled POS/storage return 503. `test_workspace.py` denies changed-session reads and mutations. | Real outages, proxy/cache policies and recovery monitoring. |
+
 **Source Contract:** `Engineering-Practices_38b6f6bc.md`  
 **Audit Date:** 2026-12-12  
 **Repository Baseline:** No application backend repository or `.git` commit SHA was supplied; therefore **production end-to-end compliance for R1–R7 remains `NOT VERIFIED`**. Reusable client/domain safeguards below are implemented and verified in the isolated AI Studio frontend/contract prototype.

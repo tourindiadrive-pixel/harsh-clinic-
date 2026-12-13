@@ -1,3 +1,4 @@
+import { useDialog } from './useDialog';
 import { AlertCircle, CheckCircle2, FlaskConical, ShieldAlert, X } from 'lucide-react';
 import {
   CentralCatalogueItem,
@@ -19,6 +20,7 @@ export function PackageDetailModal({
   onClose,
   onBookNow,
 }: PackageDetailModalProps) {
+  const dialogRef = useDialog(!!pkg, onClose);
   if (!pkg) return null;
 
   const getBranchLocality = (id: BranchId) =>
@@ -29,7 +31,7 @@ export function PackageDetailModal({
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-[#082447]/60 backdrop-blur-[2px] p-4 overflow-y-auto"
-      role="dialog"
+      ref={dialogRef} role="dialog"
       aria-modal="true"
       aria-labelledby="package-detail-title"
     >

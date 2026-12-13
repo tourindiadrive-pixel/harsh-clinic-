@@ -3,7 +3,7 @@ import {
   ORGANIZATION_PROFILE,
   SYNTHETIC_RESOURCES,
 } from './moduleRegistry';
-import { formatInrFromPaise, PaiseAmount } from './sharedPolicies';
+import { formatInrFromPaise, indianMobile, PaiseAmount } from './sharedPolicies';
 import {
   BranchId,
   PractitionerOrResource,
@@ -738,13 +738,13 @@ export function canActivateCatalogueItemForProduction(item: CentralCatalogueItem
   eligible: boolean;
   reason: string;
 } {
-  if (!item.priceConfirmed) {
+  if (!item.priceConfirmed || (item.pricePaise !== null && (!Number.isSafeInteger(item.pricePaise) || item.pricePaise <= 0))) {
     return {
       eligible: false,
       reason: 'Pricing confirmation required before live catalogue activation.',
     };
   }
-  if (!item.availabilityConfirmed || item.availabilityStatus === 'UNVERIFIED_AVAILABILITY') {
+  if (!item.availabilityConfirmed || item.availabilityStatus !== 'CONFIRMED_AVAILABLE') {
     return {
       eligible: false,
       reason: 'Branch availability must be confirmed before live catalogue activation.',
@@ -853,8 +853,7 @@ export function validateContactInquiry(input: ContactInquiryInput): {
   if (input.fullName.trim().length < 2) {
     issues.push('Please enter your full name (at least 2 characters).');
   }
-  const normalizedDigits = input.phone.replace(/\D/g, '');
-  if (normalizedDigits.length < 10 || normalizedDigits.length > 13) {
+  if (!indianMobile(input.phone)) {
     issues.push('Please enter a valid 10-digit Indian mobile number.');
   }
   if (!BRANCH_DEFINITIONS.some((b) => b.id === input.branchId)) {
@@ -876,4 +875,10 @@ export function buildClinicWhatsAppHref(branchId: BranchId, topicLabel: string):
     `Hello PRECURE Healthcare / DR.HARSH DIET & NUTRI CLINIC (${branchName}), I would like information about ${topicLabel}.`
   );
   return `https://wa.me/91${ORGANIZATION_PROFILE.flyerPhone}?text=${text}`;
+}
+
+export function bookingResources(item: CentralCatalogueItem, branch: BranchId | 'ALL') {
+  return SYNTHETIC_RESOURCES.filter(r => item.branches.includes(r.branchId) &&
+    (branch === 'ALL' || branch === r.branchId) &&
+    (r.category === ResourceCategory.LAB_RESOURCE) === (item.stream === 'DIAGNOSTIC_LAB'));
 }

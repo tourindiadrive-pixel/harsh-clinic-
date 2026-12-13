@@ -1,3 +1,7 @@
+import { PRIVATE_DOCUMENT_POLICY } from '../modules/apiContracts';
+import { FEATURE_FLAGS } from '../core/config';
+import { useOperationKey } from '../core/useOperationKey';
+import { patientsAhead, type QueueUpdates } from '../modules/queueSnapshot';
 import { useState } from 'react';
 import {
   CalendarClock,
@@ -14,12 +18,11 @@ import { Button } from '../components/shared/Button';
 import { ScreenStateShell } from '../components/shared/ScreenStateShell';
 import { StatusChip } from '../components/shared/StatusChip';
 import { TableCard } from '../components/shared/TableCard';
-import { AppStructuredError, createCorrelationId } from '../core/errors';
+import { AppStructuredError } from '../core/errors';
 import { evaluatePrivateDocumentDownload } from '../core/security';
 import { evaluateRescheduleOrRefundWorkflow } from '../modules/appWorkflows';
-import { BRANCH_DEFINITIONS } from '../modules/moduleRegistry';
+import { BRANCH_DEFINITIONS, SYNTHETIC_APPOINTMENTS, SYNTHETIC_FAMILY } from '../modules/moduleRegistry';
 import {
-  countActualPatientsAhead,
   evaluateFeedbackSubmission,
   evaluatePatientCancellation,
   formatQueueToken,
@@ -28,15 +31,18 @@ import { buildBookingDetailPath, ScreenRegistryEntry } from '../modules/screenRe
 import {
   formatInrFromPaise,
   formatKolkataDateTime,
+  upcomingClinicDates,
 } from '../modules/sharedPolicies';
 import {
   AppointmentStatus,
+  DiagnosticOrderStatus,
   BranchId,
   RoleDefinition,
   UserRole,
 } from '../types/domain';
 
 interface PatientPortalScreenProps {
+  queueStates: QueueUpdates;
   route: ScreenRegistryEntry;
   subView: 'home' | 'booking_detail' | 'reports';
   bookingIdParam?: string;
@@ -46,22 +52,17 @@ interface PatientPortalScreenProps {
   onNavigate: (path: string) => void;
 }
 
-const SYNTHETIC_FAMILY = [
-  { id: 'SYN-PAT-0101', relation: 'Self (Primary)', consentGrant: 'Owner Access' },
-  {
-    id: 'SYN-PAT-0102',
-    relation: 'Authorized Family Member A',
-    consentGrant: 'Report & Booking Consent Active',
-  },
-];
-
-const RESCHEDULE_WINDOWS = [
-  { label: 'Next Day · 10:30 – 11:00 IST', utcIso: '2026-12-14T05:00:00.000Z' },
-  { label: 'Next Day · 17:00 – 17:30 IST', utcIso: '2026-12-14T11:30:00.000Z' },
-  { label: 'In 2 Days · 09:30 – 10:00 IST', utcIso: '2026-12-15T04:00:00.000Z' },
-];
+function rescheduleWindows() {
+  const [tomorrow, next] = upcomingClinicDates();
+  return [
+    { label: 'Next Day · 10:30 – 11:00 IST', utcIso: `${tomorrow.datePrefix}T05:00:00.000Z` },
+    { label: 'Next Day · 17:00 – 17:30 IST', utcIso: `${tomorrow.datePrefix}T11:30:00.000Z` },
+    { label: 'In 2 Days · 09:30 – 10:00 IST', utcIso: `${next.datePrefix}T04:00:00.000Z` },
+  ];
+}
 
 export function PatientPortalScreen({
+  queueStates,
   route,
   subView,
   bookingIdParam,
@@ -72,9 +73,12 @@ export function PatientPortalScreen({
 }: PatientPortalScreenProps) {
   const [selectedFamilyId, setSelectedFamilyId] = useState('ALL');
   const [cancelCutoffMode, setCancelCutoffMode] = useState<'GE_5H' | 'LT_5H'>('GE_5H');
+  const [windows] = useState(rescheduleWindows);
   const [rescheduleTargetSlot, setRescheduleTargetSlot] = useState(
-    RESCHEDULE_WINDOWS[0].utcIso
+    windows[0].utcIso
   );
+  const actionKey = useOperationKey('booking_change');
+  const [resolved, setResolved] = useState(false);
   const [confirmPolicyIntent, setConfirmPolicyIntent] = useState(false);
 
   const [feedbackRating, setFeedbackRating] = useState<number>(5);
@@ -86,10 +90,10 @@ export function PatientPortalScreen({
   const [policyInfoNotice, setPolicyInfoNotice] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const appointments = apiClient.getSyntheticAppointments(
-    activeBranchScope,
-    activeRole.role
-  );
+  const appointments = apiClient.getSyntheticAppointments(activeBranchScope, activeRole.role).map(apt => {
+    const state = queueStates[apt.id];
+    return {...apt, status: Object.values(AppointmentStatus).find(s => s === state) ?? apt.status};
+  });
   const diagnosticOrders = apiClient.getSyntheticDiagnosticOrders(
     activeBranchScope,
     activeRole.role
@@ -105,18 +109,12 @@ export function PatientPortalScreen({
       ? diagnosticOrders
       : diagnosticOrders.filter((o) => o.patientRef === selectedFamilyId);
 
-  const selectedBooking =
-    appointments.find((a) => a.id === bookingIdParam) ?? appointments[0];
-
-  const queueAheadCount = countActualPatientsAhead(
-    appointments.map((apt) => ({
-      token: formatQueueToken(apt.queueSequence),
-      isWaitingOrCheckedIn:
-        apt.status === AppointmentStatus.CONFIRMED ||
-        apt.status === AppointmentStatus.CHECKED_IN,
-    })),
-    formatQueueToken(selectedBooking?.queueSequence ?? 1)
-  );
+  const selectedBooking = subView === 'booking_detail'
+    ? visibleAppointments.find(a => a.id === bookingIdParam)
+    : visibleAppointments.find(a => ['BOOKED','CONFIRMED','CHECKED_IN','CALLED'].includes(a.status));
+  const feedbackVisit = visibleAppointments.find(a => a.status === AppointmentStatus.COMPLETED);
+  const [reviewed, setReviewed] = useState<string[]>([]);
+  const queueAheadCount = selectedBooking ? patientsAhead(SYNTHETIC_APPOINTMENTS, selectedBooking, queueStates) : null;
 
   const cancellationPreview = selectedBooking
     ? evaluatePatientCancellation({
@@ -131,8 +129,8 @@ export function PatientPortalScreen({
     : null;
 
   const feedbackEligibility = evaluateFeedbackSubmission({
-    visitStatus: selectedBooking?.status ?? AppointmentStatus.BOOKED,
-    feedbackAlreadySubmitted: false,
+    visitStatus: feedbackVisit?.status ?? AppointmentStatus.BOOKED,
+    feedbackAlreadySubmitted: !!feedbackVisit && reviewed.includes(feedbackVisit.id),
     moderationRule: 'PRIVACY_AND_ABUSE_ONLY',
   });
 
@@ -140,15 +138,19 @@ export function PatientPortalScreen({
     setGatewayError(null);
     setVerifiedSuccess(null);
     setPolicyInfoNotice(null);
+    const document = visibleOrders.find(o => o.id === orderId && o.patientRef === patientRef);
+    if (!FEATURE_FLAGS.privatePdfDownloads.enabled || !document?.reportId || document.status !== DiagnosticOrderStatus.RELEASED) {
+      setPolicyInfoNotice('Report unavailable until release is verified.');
+      return;
+    }
     const guard = evaluatePrivateDocumentDownload({
       actorRole: activeRole.role,
-      actorUserId: patientRef,
-      documentBranchId:
-        activeBranchScope === 'ALL' ? BranchId.VAISHALI_NAGAR : activeBranchScope,
+      actorUserId: SYNTHETIC_FAMILY[0].id,
+      documentBranchId: document.branchId,
       documentOwnerPatientId: patientRef,
-      authorizedFamilyPatientIds: ['SYN-PAT-0102'],
-      tokenIssuedAtUtc: '2026-12-12T10:00:00.000Z',
-      nowUtc: '2026-12-12T10:01:00.000Z',
+      authorizedFamilyPatientIds: SYNTHETIC_FAMILY.slice(1).map(p => p.id),
+      tokenIssuedAtUtc: new Date().toISOString(), // preflight only; server authorizes every download
+      nowUtc: new Date().toISOString(),
       storedInsidePublicStatic: false,
     });
     if (!guard.allowed) {
@@ -159,16 +161,27 @@ export function PatientPortalScreen({
     setIsSubmitting(true);
     try {
       const res = await apiClient.requestWithTimeout(
-        `/api/v1/patient/reports/${encodeURIComponent(orderId)}/signed-url`,
+        `/api/v1/reports/${encodeURIComponent(document.reportId)}/download`,
         {
-          method: 'POST',
-          idempotencyKey: createCorrelationId('rpt_dl'),
+          method: 'GET',
         }
       );
       if (!res.ok) {
         setGatewayError(res.error);
       } else {
-        setVerifiedSuccess(`Signed short-TTL download issued for ${orderId}.`);
+        const data = res.data as {signed_url?: unknown; expires_at?: unknown} | null;
+        const url = typeof data?.signed_url === 'string' && URL.canParse(data.signed_url) ? new URL(data.signed_url) : null;
+        const remaining = typeof data?.expires_at === 'string' ? Date.parse(data.expires_at) - Date.now() : NaN;
+        if (!url || url.protocol !== 'https:' || url.username || url.password || !(remaining > 0 && remaining <= PRIVATE_DOCUMENT_POLICY.signedUrlTtlSeconds * 1000)) {
+          setPolicyInfoNotice('Missing or expired private download. Request a new link from the desk.');
+          return;
+        }
+        const link = window.document.createElement('a');
+        link.href = url.href;
+        link.rel = 'noopener noreferrer';
+        link.target = '_blank';
+        link.click();
+        setVerifiedSuccess('Private report requested. Check browser download permissions if it does not open.');
       }
     } finally {
       setIsSubmitting(false);
@@ -176,7 +189,7 @@ export function PatientPortalScreen({
   };
 
   const handleSubmitRescheduleOrCancel = async (action: 'RESCHEDULE' | 'REFUND') => {
-    if (!selectedBooking || isSubmitting) return;
+    if (!selectedBooking || isSubmitting || resolved || !confirmPolicyIntent) return;
     setGatewayError(null);
     setVerifiedSuccess(null);
     setPolicyInfoNotice(null);
@@ -184,11 +197,8 @@ export function PatientPortalScreen({
     const check = evaluateRescheduleOrRefundWorkflow({
       action,
       appointmentStatus: selectedBooking.status,
-      appointmentStartUtc: '2026-12-13T10:00:00.000Z',
-      actionAtUtc:
-        cancelCutoffMode === 'GE_5H'
-          ? '2026-12-13T03:00:00.000Z'
-          : '2026-12-13T07:30:00.000Z',
+      appointmentStartUtc: selectedBooking.slotStartUtcIso,
+      actionAtUtc: new Date().toISOString(),
       paidPaise: selectedBooking.advancePaidPaise,
       currentSlotUtc: selectedBooking.slotStartUtcIso,
       targetSlotUtc: action === 'RESCHEDULE' ? rescheduleTargetSlot : undefined,
@@ -206,14 +216,14 @@ export function PatientPortalScreen({
     try {
       const endpointAction = action === 'RESCHEDULE' ? 'reschedule' : 'cancel';
       const res = await apiClient.requestWithTimeout(
-        `/api/v1/patient/bookings/${encodeURIComponent(selectedBooking.id)}/${endpointAction}`,
+        `/api/v1/appointments/${encodeURIComponent(selectedBooking.id)}/${endpointAction}`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          idempotencyKey: createCorrelationId(`pat_${endpointAction}`),
+          idempotencyKey: actionKey({ id: selectedBooking.id, action, slot: action === 'RESCHEDULE' ? rescheduleTargetSlot : null }),
           body: JSON.stringify({
             targetSlotUtc: action === 'RESCHEDULE' ? rescheduleTargetSlot : undefined,
-            mutuallyExclusiveLocked: true,
+            intentConfirmed: confirmPolicyIntent,
           }),
         }
       );
@@ -223,10 +233,12 @@ export function PatientPortalScreen({
           `[${check.code}] Policy pre-check passed (${check.reason}), but mutation failed closed without FastAPI.`
         );
       } else {
+        setResolved(true);
+        setConfirmPolicyIntent(false);
         setVerifiedSuccess(
           action === 'RESCHEDULE'
-            ? `Slot rescheduled atomically for ${selectedBooking.id}.`
-            : `Cancellation and refund state recorded for ${selectedBooking.id}.`
+            ? `Reschedule request received for ${selectedBooking.id}. Check the updated slot before travel.`
+            : `Cancellation request received for ${selectedBooking.id}. Verify any refund separately.`
         );
       }
     } finally {
@@ -239,7 +251,7 @@ export function PatientPortalScreen({
     setGatewayError(null);
     setVerifiedSuccess(null);
     setPolicyInfoNotice(null);
-    if (!feedbackEligibility.allowed) {
+    if (!feedbackVisit || !feedbackEligibility.allowed || isSubmitting) {
       setPolicyInfoNotice(
         `[${feedbackEligibility.code}] ${feedbackEligibility.reason}`
       );
@@ -254,8 +266,9 @@ export function PatientPortalScreen({
       const res = await apiClient.requestWithTimeout('/api/v1/patient/feedback', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        idempotencyKey: createCorrelationId('pat_fb'),
+        idempotencyKey: actionKey({feedback: feedbackVisit.id,feedbackRating, feedbackDraft, consentPublicReview}),
         body: JSON.stringify({
+          appointmentId: feedbackVisit.id,
           rating: feedbackRating,
           comment: feedbackDraft.trim(),
           consentPublicReview,
@@ -264,8 +277,9 @@ export function PatientPortalScreen({
       if (!res.ok) {
         setGatewayError(res.error);
       } else {
+        setReviewed(prev => [...prev, feedbackVisit.id]);
         setVerifiedSuccess(
-          'Visit feedback recorded by server and queued for privacy/abuse moderation.'
+          'Feedback request received. Check its moderation status separately.'
         );
       }
     } finally {
@@ -295,9 +309,8 @@ export function PatientPortalScreen({
           </Button>
           <Button
             variant={subView === 'booking_detail' ? 'primary' : 'outline'}
-            onClick={() =>
-              onNavigate(buildBookingDetailPath(selectedBooking?.id ?? 'APT-SYN-01'))
-            }
+            disabled={!selectedBooking}
+            onClick={() => selectedBooking && onNavigate(buildBookingDetailPath(selectedBooking.id))}
             className="min-h-[40px] px-3.5 py-1.5 text-xs"
           >
             Booking Detail
@@ -329,6 +342,9 @@ export function PatientPortalScreen({
         successNotice={verifiedSuccess}
         infoNotice={policyInfoNotice}
       >
+        {subView === 'booking_detail' && !selectedBooking && (
+          <div role="alert">Booking unavailable. Check your profile and branch or return to the dashboard.</div>
+        )}
         {subView === 'booking_detail' && selectedBooking && (
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <section className="lg:col-span-2 rounded-xl border border-[#E2DDD0] bg-white p-6 space-y-5">
@@ -355,12 +371,12 @@ export function PatientPortalScreen({
               <div className="rounded-xl border border-[#E2DDD0] bg-[#F9F7F1] p-4 space-y-3 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-semibold text-[#082447]">
-                    5-Hour Cancellation &amp; Mutual-Exclusion Policy (POL-03 / POL-04)
+                    5-Hour Cancellation Policy Preview (not a refund quote)
                   </span>
                   <div className="flex items-center gap-1 p-1 bg-white rounded-lg border border-[#D8D0BE]">
                     <button
                       type="button"
-                      onClick={() => setCancelCutoffMode('GE_5H')}
+                      onClick={() => { setCancelCutoffMode('GE_5H'); setConfirmPolicyIntent(false); }}
                       className={`px-2.5 py-1 rounded-md text-[11px] font-semibold ${
                         cancelCutoffMode === 'GE_5H'
                           ? 'bg-[#082447] text-white'
@@ -371,7 +387,7 @@ export function PatientPortalScreen({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setCancelCutoffMode('LT_5H')}
+                      onClick={() => { setCancelCutoffMode('LT_5H'); setConfirmPolicyIntent(false); }}
                       className={`px-2.5 py-1 rounded-md text-[11px] font-semibold ${
                         cancelCutoffMode === 'LT_5H'
                           ? 'bg-[#082447] text-white'
@@ -407,10 +423,10 @@ export function PatientPortalScreen({
                 <select
                   id="reschedule-window-select"
                   value={rescheduleTargetSlot}
-                  onChange={(e) => setRescheduleTargetSlot(e.target.value)}
+                  onChange={(e) => { setRescheduleTargetSlot(e.target.value); setConfirmPolicyIntent(false); }}
                   className="w-full min-h-[42px] rounded-xl border border-[#D8D0BE] bg-[#F9F7F1] px-3 py-2 text-xs font-mono text-[#082447]"
                 >
-                  {RESCHEDULE_WINDOWS.map((win) => (
+                  {windows.map((win) => (
                     <option key={win.utcIso} value={win.utcIso}>
                       {win.label}
                     </option>
@@ -421,6 +437,7 @@ export function PatientPortalScreen({
               <label className="flex items-start gap-2.5 text-xs text-[#334E68]">
                 <input
                   type="checkbox"
+                  disabled={resolved || isSubmitting}
                   checked={confirmPolicyIntent}
                   onChange={(e) => setConfirmPolicyIntent(e.target.checked)}
                   className="mt-0.5 h-4 w-4 rounded border-[#D8D0BE]"
@@ -433,7 +450,7 @@ export function PatientPortalScreen({
               <div className="flex flex-wrap gap-3">
                 <Button
                   variant="primary"
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || resolved || !confirmPolicyIntent}
                   onClick={() => handleSubmitRescheduleOrCancel('RESCHEDULE')}
                 >
                   <RefreshCw className="w-4 h-4" aria-hidden="true" />
@@ -441,7 +458,7 @@ export function PatientPortalScreen({
                 </Button>
                 <Button
                   variant="outline"
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || resolved || !confirmPolicyIntent}
                   onClick={() => handleSubmitRescheduleOrCancel('REFUND')}
                 >
                   Confirm Cancellation &amp; Refund
@@ -456,7 +473,7 @@ export function PatientPortalScreen({
               <div className="space-y-2 rounded-xl border border-[#E2DDD0] bg-[#F9F7F1] p-4 font-mono">
                 <div className="flex justify-between">
                   <span>Reference</span>
-                  <span>{selectedBooking.paymentReference}</span>
+                  <span className="min-w-0 [overflow-wrap:anywhere]">{selectedBooking.paymentReference}</span>
                 </div>
                 <div className="flex justify-between">
                   <span>Paid Advance</span>
@@ -470,16 +487,11 @@ export function PatientPortalScreen({
               <Button
                 variant="outline"
                 className="w-full"
-                disabled={isSubmitting}
-                onClick={() =>
-                  handleRequestSignedReport(
-                    selectedBooking.id,
-                    selectedBooking.patientRef
-                  )
-                }
+                disabled
+                title="No signed invoice is attached to this synthetic booking."
               >
                 <FileText className="w-4 h-4" aria-hidden="true" />
-                <span>Download Separate Receipt (Signed TTL)</span>
+                <span>Receipt unavailable · no signed invoice</span>
               </Button>
             </aside>
           </div>
@@ -524,10 +536,10 @@ export function PatientPortalScreen({
                       <Button
                         variant="outline"
                         disabled={
-                          isSubmitting || ord.reportState !== 'SYNTHETIC_SAMPLE_ONLY'
+                          isSubmitting || !FEATURE_FLAGS.privatePdfDownloads.enabled || !ord.reportId || ord.status !== DiagnosticOrderStatus.RELEASED
                         }
                         title={
-                          ord.reportState !== 'SYNTHETIC_SAMPLE_ONLY'
+                          ord.status !== DiagnosticOrderStatus.RELEASED
                             ? 'Report not yet verified and released by pathologist'
                             : 'Verify fail-closed signed download gate'
                         }
@@ -538,8 +550,8 @@ export function PatientPortalScreen({
                       >
                         <Download className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>
-                          {ord.reportState === 'SYNTHETIC_SAMPLE_ONLY'
-                            ? 'Signed PDF (Gate)'
+                          {ord.status === DiagnosticOrderStatus.RELEASED
+                            ? 'Download private PDF'
                             : 'Pending Release'}
                         </span>
                       </Button>
@@ -560,10 +572,10 @@ export function PatientPortalScreen({
                   <span>Live Queue Token (Privacy Safe)</span>
                 </div>
                 <div className="text-2xl font-bold font-mono tabular-nums text-[#082447]">
-                  {formatQueueToken(selectedBooking?.queueSequence ?? 1)}
+                  {selectedBooking ? formatQueueToken(selectedBooking.queueSequence) : 'No booking'}
                 </div>
                 <div className="text-xs text-[#334E68]">
-                  Actual patients ahead: {Math.max(0, queueAheadCount)}
+                  {queueAheadCount !== null && `Snapshot patients ahead: ${queueAheadCount}`}
                 </div>
               </div>
 

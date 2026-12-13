@@ -1,3 +1,4 @@
+import type { PublicConsultation } from './publicCatalogue';
 import { apiClient, ApiClientResult } from '../api/apiClient';
 import { createCorrelationId, createStructuredError } from '../core/errors';
 import {
@@ -6,7 +7,7 @@ import {
   PaymentAllocationMode,
   UserRole,
 } from '../types/domain';
-import { CentralCatalogueItem } from './centralCatalogue';
+import { bookingResources, CentralCatalogueItem } from './centralCatalogue';
 import {
   evaluateDoctorUnavailableAction,
   evaluatePatientCancellation,
@@ -24,7 +25,7 @@ export interface UnifiedReservationRequest {
   actorRole: UserRole;
   branchId: BranchId;
   assignedBranchId: BranchId;
-  item: CentralCatalogueItem;
+  item: CentralCatalogueItem | PublicConsultation;
   resourceId: string;
   patientId: string;
   slotStartUtcIso: string;
@@ -32,6 +33,8 @@ export interface UnifiedReservationRequest {
   paymentMode: PaymentAllocationMode;
   rebookingAfter30DaysConsent: boolean;
   idempotencyKey?: string;
+  holdId?: string;
+  sessionRef?:string;
 }
 
 export async function reserveSlotViaUnifiedEngine(
@@ -50,6 +53,18 @@ export async function reserveSlotViaUnifiedEngine(
         context: { itemId: request.item.id, branchId: request.branchId },
       }),
     };
+  }
+
+  const item = request.item;
+  const matches = 'resourceId' in item
+    ? item.branch === request.branchId && item.resourceId === request.resourceId &&
+      item.slotUtcIso === request.slotStartUtcIso && !!request.holdId
+    : bookingResources(item, request.branchId).some(r => r.id === request.resourceId);
+  if (!matches) {
+    return { ok: false, error: createStructuredError({
+      code: 'VALIDATION_ERROR', httpStatus: 422, retryable: false, correlationId,
+      safeMessage: 'Choose an available service and matching resource at the same branch.',
+    }) };
   }
 
   if (request.durationMinutes !== 30) {
@@ -84,6 +99,7 @@ export async function reserveSlotViaUnifiedEngine(
       patientId: request.patientId,
       labResourceId: request.resourceId,
       panelCodes: [request.item.id],
+      holdId: request.holdId,
       collectionWindowIso: request.slotStartUtcIso,
       durationMinutes: 30,
       paymentMode: request.paymentMode,
@@ -92,13 +108,15 @@ export async function reserveSlotViaUnifiedEngine(
 
   return apiClient.submitAppointment({
     context,
+    serviceId: request.item.id,
+    holdId: request.holdId,
     patientId: request.patientId,
     practitionerId: request.resourceId,
     slotStartIso: request.slotStartUtcIso,
     durationMinutes: 30,
     paymentMode: request.paymentMode,
     rebookingAfter30DaysConsent: request.rebookingAfter30DaysConsent,
-  });
+  },request.sessionRef);
 }
 
 // -----------------------------------------------------------------------------
@@ -326,6 +344,10 @@ export function evaluateDoctorDiagnosticReferral(params: {
       reason: 'Select at least one verified diagnostic panel to generate a lab order or referral.',
     };
   }
+  if (params.selectedTestIds.length > 12 || new Set(params.selectedTestIds).size !== params.selectedTestIds.length ||
+      params.selectedTestIds.some(code => !/^[A-Za-z0-9_-]{1,64}$/.test(code))) {
+    return { allowed: false, code: 'INVALID_PANEL_SELECTION', reason: 'Choose up to 12 distinct diagnostic panels.' };
+  }
   if (!params.patientAcceptedInternalLab) {
     return {
       allowed: false,
@@ -364,6 +386,9 @@ export function evaluateLabStageTransition(params: {
   barcodeAssigned: boolean;
   paymentCollectedOrWaived: boolean;
 }): PolicyEvaluationResult<{ paymentAndCollectionIndependent: true }> {
+  if (![UserRole.STAFF, UserRole.DOCTOR, UserRole.ADMIN, UserRole.SUPER_ADMIN].includes(params.actorRole)) {
+    return { allowed: false, code: 'LAB_ROLE_REQUIRED', reason: 'Laboratory access is required.' };
+  }
   if (
     params.targetStage === 'VERIFIED' ||
     params.targetStage === 'RELEASED'

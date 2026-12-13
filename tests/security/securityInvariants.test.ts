@@ -164,6 +164,7 @@ test('mutations enforce actor, branch scope, input, state, and idempotency befor
 
   const recallUnapproved = await apiClient.submitAppointment({
     context: {
+      assignedBranchId: BranchId.JHOTWARA, // reach the recall gate with valid staff scope
       orgId: 'org-precure-healthcare',
       branchId: BranchId.JHOTWARA,
       channel: 'STAFF_PORTAL',
@@ -211,3 +212,31 @@ test('CSV ledger exports enforce role permissions and branch scope', () => {
   }
 });
 
+
+test('local FastAPI proxy cannot activate external providers even if frontend flags are set', () => {
+  const cfg = validateClientRuntimeConfig({ VITE_FASTAPI_BASE_URL: '/local-api' });
+  assert.equal(cfg.backendConfigured, true);
+  const flags = evaluateFeatureFlags(cfg, {
+    VITE_FF_CASHFREE_CHECKOUT: 'true', VITE_FF_BREVO_NOTIFICATIONS: 'true',
+    VITE_FF_AI_TOOL_GATEWAY: 'true', VITE_FF_PRIVATE_PDF_DOWNLOADS: 'true',
+    VITE_FF_SSE_LIVE_QUEUE: 'true', VITE_FF_OPTIONAL_CLINICAL_MODULES: 'true',
+  });
+  assert.ok(Object.values(flags).every(flag => !flag.enabled));
+});
+
+test('invalid configuration stops backend traffic without reflecting supplied values', () => {
+  for (const [env, url] of [['bad-mode', '/local-api'], ['staging', '/local-api'],
+    ['production', 'http://example.invalid'], ['development', 'https://example.invalid/?q=bad-mode']]) {
+    const cfg = validateClientRuntimeConfig({ VITE_APP_ENV: env, VITE_FASTAPI_BASE_URL: url });
+    assert.equal(cfg.backendConfigured, false);
+    assert.equal(cfg.fastApiBaseUrl, null);
+    assert.ok(!JSON.stringify(cfg).includes('bad-mode'));
+  }
+});
+
+test('a configured API and public toggles do not constitute release approval', () => {
+  const cfg = validateClientRuntimeConfig({ VITE_APP_ENV: 'production', VITE_FASTAPI_BASE_URL: 'https://example.invalid' });
+  assert.equal(cfg.backendConfigured, true);
+  const requested = Object.fromEntries(Object.values(evaluateFeatureFlags(cfg, {})).map(f => [f.envVarName, 'true']));
+  assert.ok(Object.values(evaluateFeatureFlags(cfg, requested)).every(f => !f.enabled));
+});

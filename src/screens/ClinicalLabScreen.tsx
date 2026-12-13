@@ -7,12 +7,13 @@ import {
   ScanBarcode,
   Stethoscope,
 } from 'lucide-react';
+import { useOperationKey } from '../core/useOperationKey';
 import { apiClient } from '../api/apiClient';
 import { Button } from '../components/shared/Button';
 import { ScreenStateShell } from '../components/shared/ScreenStateShell';
 import { StatusChip } from '../components/shared/StatusChip';
 import { TableCard } from '../components/shared/TableCard';
-import { AppStructuredError, createCorrelationId } from '../core/errors';
+import { AppStructuredError } from '../core/errors';
 import {
   evaluateDoctorDiagnosticReferral,
   evaluateLabStageTransition,
@@ -29,8 +30,8 @@ import {
   formatQueueToken,
 } from '../modules/policyEngine';
 import { ScreenRegistryEntry } from '../modules/screenRegistry';
-import { formatInrFromPaise, formatKolkataDateTime } from '../modules/sharedPolicies';
-import { BranchId, PaymentAllocationMode, RoleDefinition, UserRole } from '../types/domain';
+import { formatInrFromPaise, formatKolkataDateTime, upcomingClinicDates } from '../modules/sharedPolicies';
+import { BranchId, DiagnosticOrderStatus, PaymentAllocationMode, RoleDefinition, UserRole } from '../types/domain';
 
 interface ClinicalLabScreenProps {
   route: ScreenRegistryEntry;
@@ -42,7 +43,13 @@ interface ClinicalLabScreenProps {
   onNavigate: (path: string) => void;
 }
 
-const DEFAULT_ORDER_STAGE: LabWorkflowStage = 'BARCODE_COLLECTED';
+const stageByStatus: Record<DiagnosticOrderStatus, LabWorkflowStage> = {
+  [DiagnosticOrderStatus.REGISTERED]: 'ORDERED',
+  [DiagnosticOrderStatus.SAMPLE_COLLECTED]: 'BARCODE_COLLECTED',
+  [DiagnosticOrderStatus.PROCESSING]: 'PROCESSING',
+  [DiagnosticOrderStatus.REPORT_READY]: 'VERIFIED',
+  [DiagnosticOrderStatus.RELEASED]: 'RELEASED',
+};
 
 export function ClinicalLabScreen({
   route,
@@ -59,19 +66,12 @@ export function ClinicalLabScreen({
   const [scheduleGranularity, setScheduleGranularity] = useState<'DAILY' | 'MONTHLY'>(
     'DAILY'
   );
-  const [vitalsDraft, setVitalsDraft] = useState({
-    bp: '120/80 mmHg',
-    weightKg: '68.5',
-    bmi: '23.4',
-  });
+  const [vitalsDraft, setVitalsDraft] = useState({ bp: '', weightKg: '', bmi: '' });
   const [amendmentReason, setAmendmentReason] = useState('');
-  const [prescriptionSigned, setPrescriptionSigned] = useState(true);
-  const [selectedTestIds, setSelectedTestIds] = useState<string[]>([
-    'LAB-HBA1C-05',
-    'LAB-THYROID-04',
-  ]);
-  const [patientAcceptedInternalLab, setPatientAcceptedInternalLab] = useState(true);
-  const [recallApproved, setRecallApproved] = useState(true);
+  const [prescriptionSigned, setPrescriptionSigned] = useState(false);
+  const [selectedTestIds, setSelectedTestIds] = useState<string[]>([]);
+  const [patientAcceptedInternalLab, setPatientAcceptedInternalLab] = useState(false);
+  const [recallApproved, setRecallApproved] = useState(false);
 
   const [labStages, setLabStages] = useState<Record<string, LabWorkflowStage>>({});
   const [gatewayError, setGatewayError] = useState<AppStructuredError | null>(null);
@@ -83,6 +83,9 @@ export function ClinicalLabScreen({
     activeBranchScope,
     activeRole.role
   );
+  const [visitId, setVisitId] = useState('');
+  const visit = appointments.find(a => a.id === visitId) ?? appointments[0];
+  const orderKey = useOperationKey('clinical');
   const labOrders = apiClient.getSyntheticDiagnosticOrders(
     activeBranchScope,
     activeRole.role
@@ -94,6 +97,8 @@ export function ClinicalLabScreen({
   );
 
   const toggleLabPanelSelection = (id: string) => {
+    setPatientAcceptedInternalLab(false);
+    setPrescriptionSigned(false);
     setSelectedTestIds((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
     );
@@ -111,9 +116,13 @@ export function ClinicalLabScreen({
     setVerifiedSuccess(null);
     setClinicalInfoNotice(null);
 
+    if (!visit || !prescriptionSigned || isSubmitting) {
+      setClinicalInfoNotice('Choose a visit and sign the plan before saving.');
+      return;
+    }
     const amend = evaluateClinicalAmendment({
       signedByClinicianId: activeRole.role === UserRole.DOCTOR ? 'DOC-SYN-01' : '',
-      amendmentReason: amendmentReason || 'Routine encounter documentation',
+      amendmentReason: amendmentReason.trim(),
       mutatesFinancialState: false,
     });
     if (!amend.allowed) {
@@ -126,18 +135,21 @@ export function ClinicalLabScreen({
       const res = await apiClient.requestWithTimeout('/api/v1/clinical/encounters', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        idempotencyKey: createCorrelationId('doc_enc'),
+        idempotencyKey: orderKey({visit: visit.id,vitalsDraft,selectedTestIds,patientAcceptedInternalLab,amendmentReason}),
         body: JSON.stringify({
+          appointmentId: visit.id,
+          prescriptionSigned,
+          amendmentReason: amendmentReason.trim(),
           vitals: vitalsDraft,
           selectedTestIds,
           patientAcceptedInternalLab,
-          createsInternalOrder: Boolean(referralDecision.data?.createsPayableInternalOrder),
+          createsInternalOrder: false, // Only the explicit order action may create a payable order.
         }),
       });
       if (!res.ok) {
         setGatewayError(res.error);
       } else {
-        setVerifiedSuccess('Signed encounter and clinical advice saved by FastAPI.');
+        setVerifiedSuccess('Encounter request received. Check its signed status in the clinical record.');
       }
     } finally {
       setIsSubmitting(false);
@@ -149,6 +161,7 @@ export function ClinicalLabScreen({
     setVerifiedSuccess(null);
     setClinicalInfoNotice(null);
 
+    if (!visit || practitionerMode !== 'DOCTOR' || activeRole.role !== UserRole.DOCTOR || isSubmitting) return;
     if (!referralDecision.allowed || !referralDecision.data?.createsPayableInternalOrder) {
       setClinicalInfoNotice(`[${referralDecision.code}] ${referralDecision.reason}`);
       return;
@@ -156,8 +169,12 @@ export function ClinicalLabScreen({
 
     setIsSubmitting(true);
     try {
-      const targetBranch =
-        activeBranchScope === 'ALL' ? BranchId.VAISHALI_NAGAR : activeBranchScope;
+      const targetBranch = visit.branchId;
+      if (targetBranch !== BranchId.VAISHALI_NAGAR) {
+        setClinicalInfoNotice('No laboratory resource is configured at this branch. Use an external referral.');
+        return;
+      }
+      const collectionWindowIso = `${upcomingClinicDates()[0].datePrefix}T04:00:00.000Z`;
       const res = await apiClient.submitDiagnosticOrder({
         context: {
           orgId: 'org-precure-healthcare',
@@ -165,14 +182,14 @@ export function ClinicalLabScreen({
           assignedBranchId: targetBranch,
           channel: 'STAFF_PORTAL',
           actorRole: activeRole.role,
-          idempotencyKey: createCorrelationId('doc_lab_ord'),
+          idempotencyKey: orderKey({ visitId: visit.id, selectedTestIds, collectionWindowIso }),
         },
-        patientId: 'SYN-PAT-0101',
+        patientId: visit.patientRef,
         labResourceId: 'res-syn-04',
         panelCodes: selectedTestIds,
-        collectionWindowIso: '2026-12-13T04:00:00.000Z',
+        collectionWindowIso,
         durationMinutes: 30,
-        paymentMode: appointments[0]?.paymentMode ?? PaymentAllocationMode.CASHFREE_ONLINE_30,
+        paymentMode: PaymentAllocationMode.CASHFREE_ONLINE_30,
       });
       if (!res.ok) {
         setGatewayError(res.error);
@@ -214,7 +231,9 @@ export function ClinicalLabScreen({
         `/api/v1/lab/orders/${encodeURIComponent(orderId)}/${targetStage.toLowerCase()}`,
         {
           method: 'POST',
-          idempotencyKey: createCorrelationId(`lab_${targetStage}`),
+          idempotencyKey: orderKey({orderId,currentStage,targetStage}),
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ currentStage, targetStage }),
         }
       );
       if (!res.ok) {
@@ -222,6 +241,10 @@ export function ClinicalLabScreen({
         setClinicalInfoNotice(
           `[${check.code}] ${check.reason} Durable stage update failed closed without FastAPI; lab stage unchanged.`
         );
+        return;
+      }
+      if (!res.data || typeof res.data !== 'object' || !('stage' in res.data) || res.data.stage !== targetStage) {
+        setClinicalInfoNotice('Laboratory stage not confirmed. Refresh the order before retrying.');
         return;
       }
       setLabStages((prev) => ({ ...prev, [orderId]: targetStage }));
@@ -307,7 +330,13 @@ export function ClinicalLabScreen({
                     <button
                       key={m}
                       type="button"
-                      onClick={() => setPractitionerMode(m)}
+                      onClick={() => {
+                        if (m === practitionerMode) return;
+                        setPractitionerMode(m);
+                        setPrescriptionSigned(false);
+                        setPatientAcceptedInternalLab(false);
+                        setSelectedTestIds([]);
+                      }}
                       className={`px-3 py-1.5 text-xs font-semibold rounded-lg ${
                         practitionerMode === m
                           ? 'bg-[#082447] text-white'
@@ -344,7 +373,20 @@ export function ClinicalLabScreen({
                   Encounter, Signed Plan &amp; Single Internal Diagnostic Order Gate
                 </h2>
 
-                <form onSubmit={handleSaveClinicalEncounter} className="space-y-4">
+                <form onChange={e => { if (!(e.target instanceof HTMLInputElement) || e.target.type !== 'checkbox') setPrescriptionSigned(false); }} onSubmit={handleSaveClinicalEncounter} className="space-y-4">
+                  <label className="block text-xs font-semibold">Visit
+                    <select value={visit?.id ?? ''} className="block w-full min-h-11 border rounded-xl px-3" onChange={e => {
+                      setVisitId(e.target.value);
+                      setRecallApproved(false);
+                      setPrescriptionSigned(false);
+                      setPatientAcceptedInternalLab(false);
+                      setSelectedTestIds([]);
+                      setAmendmentReason('');
+                      setVitalsDraft({ bp: '', weightKg: '', bmi: '' });
+                    }}>
+                      {appointments.map(apt => <option key={apt.id} value={apt.id}>{apt.id} · {apt.practitionerLabel}</option>)}
+                    </select>
+                  </label>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div>
                       <label
@@ -418,6 +460,7 @@ export function ClinicalLabScreen({
                             <span className="flex items-center gap-2 min-w-0">
                               <input
                                 type="checkbox"
+                                disabled={practitionerMode !== 'DOCTOR'}
                                 checked={checked}
                                 onChange={() => toggleLabPanelSelection(t.id)}
                                 className="h-4 w-4 accent-[#082447]"
@@ -521,7 +564,7 @@ export function ClinicalLabScreen({
                         type="button"
                         variant="gold"
                         disabled={
-                          isSubmitting || !referralDecision.data?.createsPayableInternalOrder
+                          isSubmitting || !visit || practitionerMode !== 'DOCTOR' || activeRole.role !== UserRole.DOCTOR || !referralDecision.data?.createsPayableInternalOrder
                         }
                         title={
                           !referralDecision.data?.createsPayableInternalOrder
@@ -537,7 +580,7 @@ export function ClinicalLabScreen({
                             : 'External Referral (No Internal Order)'}
                         </span>
                       </Button>
-                      <Button type="submit" variant="primary" disabled={isSubmitting}>
+                      <Button type="submit" variant="primary" disabled={isSubmitting || !visit || !prescriptionSigned || activeRole.role !== UserRole.DOCTOR}>
                         <ClipboardCheck className="w-4 h-4" aria-hidden="true" />
                         <span>
                           {isSubmitting ? 'Saving...' : 'Sign & Save Encounter'}
@@ -590,7 +633,7 @@ export function ClinicalLabScreen({
               </thead>
               <tbody className="divide-y divide-slate-200 text-xs">
                 {labOrders.map((ord, idx) => {
-                  const stage = labStages[ord.id] ?? DEFAULT_ORDER_STAGE;
+                  const stage = labStages[ord.id] ?? stageByStatus[ord.status];
                   return (
                     <tr key={ord.id} className="hover:bg-slate-50/70">
                       <td className="py-3 px-6 font-mono text-[#082447]">
@@ -625,7 +668,7 @@ export function ClinicalLabScreen({
                         <div className="flex flex-wrap justify-end gap-1.5">
                           <button
                             type="button"
-                            disabled={isSubmitting}
+                            disabled={isSubmitting || stage !== 'BARCODE_COLLECTED'}
                             onClick={() =>
                               handleLabTransition(
                                 ord.id,
@@ -641,7 +684,7 @@ export function ClinicalLabScreen({
                           </button>
                           <button
                             type="button"
-                            disabled={isSubmitting}
+                            disabled={isSubmitting || stage !== 'PROCESSING' || activeRole.role === UserRole.STAFF}
                             onClick={() =>
                               handleLabTransition(
                                 ord.id,
@@ -657,7 +700,7 @@ export function ClinicalLabScreen({
                           </button>
                           <button
                             type="button"
-                            disabled={isSubmitting}
+                            disabled={isSubmitting || stage !== 'VERIFIED' || activeRole.role === UserRole.STAFF}
                             onClick={() =>
                               handleLabTransition(
                                 ord.id,

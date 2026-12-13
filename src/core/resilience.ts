@@ -131,6 +131,10 @@ export async function executeWithRetry<T>(params: {
     lastError = outcome.error;
     if (outcome.error.retryable) {
       params.circuitBreaker?.recordFailure();
+    } else {
+      // A definite application rejection (e.g. 409) proves the upstream is
+      // reachable. Release a half-open probe without turning it into success.
+      params.circuitBreaker?.recordSuccess();
     }
 
     if (!params.isSafeOrIdempotent || !outcome.error.retryable || attempts >= maxAttempts) {

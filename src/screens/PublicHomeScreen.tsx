@@ -18,7 +18,7 @@ import { Button } from '../components/shared/Button';
 import { DevelopmentPlaceholderMedia } from '../components/shared/DevelopmentPlaceholderMedia';
 import { PackageDetailModal } from '../components/shared/PackageDetailModal';
 import { StatusChip } from '../components/shared/StatusChip';
-import { createCorrelationId } from '../core/errors';
+import { useOperationKey } from '../core/useOperationKey';
 import {
   buildClinicWhatsAppHref,
   CATALOGUE_CATEGORIES,
@@ -61,17 +61,7 @@ export function PublicHomeScreen({
   );
   const [feedbackSubmittedOnce, setFeedbackSubmittedOnce] = useState(false);
 
-  const [contactForm, setContactForm] = useState<ContactInquiryInput>({
-    fullName: '',
-    phone: '',
-    branchId: BranchId.JHOTWARA,
-    preferredTopic: 'APPOINTMENT',
-    message: '',
-    consentToContact: false,
-  });
-  const [contactErrors, setContactErrors] = useState<readonly string[]>([]);
-  const [contactStatusNotice, setContactStatusNotice] = useState<string | null>(null);
-  const [isSendingEnquiry, setIsSendingEnquiry] = useState(false);
+
 
   const filteredCatalogue = filterCentralCatalogue({
     items: catalogueItems,
@@ -142,40 +132,6 @@ export function PublicHomeScreen({
       ? defaultBranchForCta
       : item.branches[0];
     onOpenBooking(mode, item.id, branch);
-  };
-
-  const handleContactSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isSendingEnquiry) return;
-    setContactStatusNotice(null);
-    const check = validateContactInquiry(contactForm);
-    if (!check.valid) {
-      setContactErrors(check.issues);
-      return;
-    }
-
-    setContactErrors([]);
-    setIsSendingEnquiry(true);
-    try {
-      const response = await apiClient.requestWithTimeout(
-        `/api/v1/branches/${contactForm.branchId}/inquiries`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          idempotencyKey: createCorrelationId('pub_inq'),
-          body: JSON.stringify(contactForm),
-        }
-      );
-      if (!response.ok) {
-        setContactStatusNotice(
-          `[${response.error.code} · ${response.error.correlationId}] Enquiry validated locally, but FastAPI backend is unconfigured in this sandbox. Please call +91 ${ORGANIZATION_PROFILE.flyerPhone} directly.`
-        );
-      } else {
-        setContactStatusNotice('Enquiry submitted to clinic desk.');
-      }
-    } finally {
-      setIsSendingEnquiry(false);
-    }
   };
 
   return (
@@ -851,6 +807,70 @@ export function PublicHomeScreen({
       </section>
 
       {/* 7. Contact & Enquiry Form (Hides Floating WhatsApp When Active) */}
+      <ClinicEnquiry onContactFormFocusChange={onContactFormFocusChange} />
+
+      <PackageDetailModal
+        pkg={selectedPackageDetail}
+        onClose={closePackageDetail}
+        onBookNow={handleBookItem}
+      />
+    </div>
+  );
+}
+
+export function ClinicEnquiry({verifiedBranches,initialBranch,onContactFormFocusChange=()=>{}}:{
+  initialBranch?:BranchId;
+  verifiedBranches?:readonly {id:BranchId;locality:string}[];
+  onContactFormFocusChange?:(focused:boolean)=>void;
+}){
+  const branches=verifiedBranches ?? BRANCH_DEFINITIONS;
+  const [contactForm, setContactForm] = useState<ContactInquiryInput>({
+    fullName: '',
+    phone: '',
+    branchId: initialBranch ?? branches[0].id,
+    preferredTopic: 'APPOINTMENT',
+    message: '',
+    consentToContact: false,
+  });
+  const [contactErrors, setContactErrors] = useState<readonly string[]>([]);
+  const [contactStatusNotice, setContactStatusNotice] = useState<string | null>(null);
+  const inquiryKey = useOperationKey('pub_inq');
+  const [isSendingEnquiry, setIsSendingEnquiry] = useState(false);
+  const handleContactSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSendingEnquiry) return;
+    setContactStatusNotice(null);
+    const check = validateContactInquiry(contactForm);
+    if (!check.valid) {
+      setContactErrors(check.issues);
+      return;
+    }
+
+    setContactErrors([]);
+    setIsSendingEnquiry(true);
+    try {
+      const response = await apiClient.requestWithTimeout(
+        '/api/v1/support/inquiries',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          idempotencyKey: inquiryKey(contactForm),
+          body: JSON.stringify({ fullName: contactForm.fullName.trim(), phone: contactForm.phone, branchId: contactForm.branchId, topic: contactForm.preferredTopic, message: contactForm.message.trim(), consentToContact: contactForm.consentToContact }),
+        }
+      );
+      if (!response.ok) {
+        setContactStatusNotice(
+          `[${response.error.code} · ${response.error.correlationId}] Enquiry not confirmed. ${response.error.safeMessage}${verifiedBranches ? '' : ` Please call +91 ${ORGANIZATION_PROFILE.flyerPhone} directly.`}`
+        );
+      } else {
+        setContactStatusNotice('Enquiry submitted to clinic desk.');
+      }
+    } finally {
+      setIsSendingEnquiry(false);
+    }
+  };
+
+  return (
       <section id="contact" className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 pt-12 sm:pt-16">
         <div className="rounded-2xl border border-[#E2DDD0] bg-white p-6 sm:p-8 shadow-[0_1px_3px_rgba(8,36,71,0.06)] grid grid-cols-1 lg:grid-cols-12 gap-8">
           <div className="lg:col-span-5 space-y-4">
@@ -860,7 +880,7 @@ export function PublicHomeScreen({
             <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#082447]">
               Contact &amp; Appointment Desk
             </h2>
-            <p className="text-sm sm:text-base text-[#334E68] leading-relaxed">
+            {verifiedBranches ? <p>Ask the clinic about a service, a price or an appointment.</p> : <><p className="text-sm sm:text-base text-[#334E68] leading-relaxed">
               Reach out for slot availability, diagnostic pricing confirmations, nutrition consultations, or outsourced test coordination across Jhotwara and Vaishali Nagar.
             </p>
 
@@ -876,6 +896,7 @@ export function PublicHomeScreen({
                 <span>{ORGANIZATION_PROFILE.instagramHandle}</span>
               </div>
             </div>
+            </>}
           </div>
 
           <form
@@ -947,7 +968,7 @@ export function PublicHomeScreen({
                   }
                   className="w-full min-h-[44px] rounded-xl border border-[#D8D0BE] bg-white px-3 py-2 text-sm text-[#082447]"
                 >
-                  {BRANCH_DEFINITIONS.map((b) => (
+                  {branches.map((b) => (
                     <option key={b.id} value={b.id}>
                       {b.locality}
                     </option>
@@ -1035,7 +1056,7 @@ export function PublicHomeScreen({
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <span className="text-xs text-[#4A5D75]">
-                WhatsApp floating button hides automatically while editing this form.
+                {verifiedBranches ? 'Please do not include private medical information.' : 'WhatsApp floating button hides automatically while editing this form.'}
               </span>
               <Button type="submit" variant="primary" disabled={isSendingEnquiry}>
                 {isSendingEnquiry ? 'Submitting Enquiry...' : 'Submit Clinic Enquiry'}
@@ -1045,11 +1066,5 @@ export function PublicHomeScreen({
         </div>
       </section>
 
-      <PackageDetailModal
-        pkg={selectedPackageDetail}
-        onClose={closePackageDetail}
-        onBookNow={handleBookItem}
-      />
-    </div>
   );
 }

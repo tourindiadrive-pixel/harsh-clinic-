@@ -31,6 +31,8 @@ export interface FastApiEndpointContract {
 }
 
 export interface CreateAppointmentCommand {
+  serviceId?: string;
+  holdId?: string;
   context: ApiRequestContext;
   patientId: string;
   practitionerId: string;
@@ -43,6 +45,7 @@ export interface CreateAppointmentCommand {
 }
 
 export interface CreateDiagnosticOrderCommand {
+  holdId?: string;
   context: ApiRequestContext;
   patientId: string;
   labResourceId: string;

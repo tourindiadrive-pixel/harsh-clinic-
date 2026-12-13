@@ -24,9 +24,9 @@ import { AppointmentStatus, PaymentAllocationMode, UserRole } from '../../src/ty
 test('30-minute capacity table 5/10/15/20/30 yields 6/3/2/1/1 and never silent-cancels or overbooks', () => {
   assert.deepEqual(
     CENTRALIZED_POLICY_CONFIG.supportedAverageVisitMinutes.map(
-      (m) => computeSlotCapacity(m).capacityPerWindow
+      (m) => computeSlotCapacity(m).capacityPerWindow,
     ),
-    [6, 3, 2, 1, 1]
+    [6, 3, 2, 1, 1],
   );
 
   const expiredHold = validateHoldConfirmation({
@@ -37,7 +37,10 @@ test('30-minute capacity table 5/10/15/20/30 yields 6/3/2/1/1 and never silent-c
   assert.equal(expiredHold.allowed, false);
   assert.equal(expiredHold.code, 'HOLD_EXPIRED_NO_OVERBOOK');
 
-  const capReduce = validateCapacityChange({ existingConfirmedCount: 4, newCapacity: 2 });
+  const capReduce = validateCapacityChange({
+    existingConfirmedCount: 4,
+    newCapacity: 2,
+  });
   assert.equal(capReduce.allowed, true);
   assert.equal(capReduce.data?.silentlyCancelledCount, 0);
   assert.equal(capReduce.data?.overCapacityCount, 2);
@@ -121,20 +124,20 @@ test('queue tokens T-01+, actual patients ahead (not token arithmetic), emergenc
     [
       { token: 'T-01', isWaitingOrCheckedIn: false }, // completed
       { token: 'T-02', isWaitingOrCheckedIn: false }, // cancelled
-      { token: 'T-03', isWaitingOrCheckedIn: true },  // waiting
-      { token: 'T-04', isWaitingOrCheckedIn: true },  // target
+      { token: 'T-03', isWaitingOrCheckedIn: true }, // waiting
+      { token: 'T-04', isWaitingOrCheckedIn: true }, // target
     ],
-    'T-04'
+    'T-04',
   );
   assert.equal(ahead, 1);
 
+  assert.equal(validateEmergencyPriority({ actorRole: UserRole.PATIENT, reason: 'Urgent' }).allowed, false);
   assert.equal(
-    validateEmergencyPriority({ actorRole: UserRole.PATIENT, reason: 'Urgent' }).allowed,
-    false
-  );
-  assert.equal(
-    validateEmergencyPriority({ actorRole: UserRole.DOCTOR, reason: 'Acute hypoglycaemia' }).allowed,
-    true
+    validateEmergencyPriority({
+      actorRole: UserRole.DOCTOR,
+      reason: 'Acute hypoglycaemia',
+    }).allowed,
+    true,
   );
 
   const pub = sanitizePublicQueueEntry({
@@ -145,7 +148,11 @@ test('queue tokens T-01+, actual patients ahead (not token arithmetic), emergenc
     diagnosis: 'Should be stripped',
     patientName: 'Should be stripped',
   });
-  assert.deepEqual(pub, { token: 'T-03', statusLabel: 'Waiting', patientsAhead: 1 });
+  assert.deepEqual(pub, {
+    token: 'T-03',
+    statusLabel: 'Waiting',
+    patientsAhead: 1,
+  });
 });
 
 test('notifications, 30-day recall, feedback moderation, marketing consent, tax approval & unresolved decisions stay blocked', () => {
@@ -158,7 +165,7 @@ test('notifications, 30-day recall, feedback moderation, marketing consent, tax 
       configuredThresholdMinutes: 15,
       thresholdConfiguredByOwner: false,
     }).allowed,
-    false
+    false,
   );
 
   assert.equal(
@@ -167,7 +174,7 @@ test('notifications, 30-day recall, feedback moderation, marketing consent, tax 
       patientConsented: true,
       clinicianAppropriateApproved: false,
     }).allowed,
-    false
+    false,
   );
 
   assert.equal(
@@ -176,7 +183,7 @@ test('notifications, 30-day recall, feedback moderation, marketing consent, tax 
       feedbackAlreadySubmitted: false,
       moderationRule: 'POSITIVE_ONLY_FILTER',
     }).allowed,
-    false
+    false,
   );
 
   assert.equal(
@@ -185,13 +192,10 @@ test('notifications, 30-day recall, feedback moderation, marketing consent, tax 
       hasOptedOut: false,
       optOutLinkIncluded: true,
     }).allowed,
-    true
+    true,
   );
 
-  assert.equal(
-    evaluateIncentivePolicy({ incentivizesUnnecessaryCareOrReferrals: true }).allowed,
-    false
-  );
+  assert.equal(evaluateIncentivePolicy({ incentivizesUnnecessaryCareOrReferrals: true }).allowed, false);
 
   assert.equal(
     evaluateTaxConfiguration({
@@ -199,7 +203,7 @@ test('notifications, 30-day recall, feedback moderation, marketing consent, tax 
       isBlanketGstRate: true,
       rateBasisPoints: 1800,
     }).allowed,
-    false
+    false,
   );
 
   assert.equal(
@@ -208,6 +212,24 @@ test('notifications, 30-day recall, feedback moderation, marketing consent, tax 
       amendmentReason: 'Corrected height measurement unit',
       mutatesFinancialState: false,
     }).allowed,
-    true
+    true,
   );
+});
+
+test('partial adjustment is positive, strictly below the balance, once only and outside the late window', () => {
+  const visit = {
+    appointmentStatus: AppointmentStatus.CONFIRMED,
+    appointmentStartUtc: '2026-12-12T10:00:00.000Z',
+    cancelledAtUtc: '2026-12-12T05:00:00.000Z',
+    paidPaise: 1000,
+    requestedPartialRefundPaise: 101,
+  };
+  assert.equal(evaluatePatientCancellation(visit).data?.refundablePaise, 101);
+  for (const patch of [
+    { alreadyRefundedPaise: 50 },
+    { requestedPartialRefundPaise: 0 },
+    { requestedPartialRefundPaise: 1000 },
+    { cancelledAtUtc: '2026-12-12T05:00:00.001Z' },
+  ])
+    assert.equal(evaluatePatientCancellation({ ...visit, ...patch }).allowed, false);
 });

@@ -1,3 +1,6 @@
+import { getEndpointContract } from '../modules/apiContracts';
+import { useOperationKey } from '../core/useOperationKey';
+import { patientsAhead, queueState, type QueueUpdates } from '../modules/queueSnapshot';
 import { useState } from 'react';
 import {
   AlertTriangle,
@@ -16,7 +19,7 @@ import { Button } from '../components/shared/Button';
 import { ScreenStateShell } from '../components/shared/ScreenStateShell';
 import { StatusChip } from '../components/shared/StatusChip';
 import { TableCard } from '../components/shared/TableCard';
-import { AppStructuredError, createCorrelationId } from '../core/errors';
+import { AppStructuredError } from '../core/errors';
 import {
   evaluateQueueTransition,
   QueueWorkflowState,
@@ -24,13 +27,13 @@ import {
   selectNextEligibleQueuePatient,
 } from '../modules/appWorkflows';
 import {
+  bookingResources,
   CENTRAL_CATALOGUE_ITEMS,
   CentralCatalogueItem,
   formatCataloguePrice,
 } from '../modules/centralCatalogue';
 import { BRANCH_DEFINITIONS, SYNTHETIC_RESOURCES } from '../modules/moduleRegistry';
 import {
-  countActualPatientsAhead,
   evaluateDelayEvent,
   evaluateDoctorUnavailableAction,
   formatQueueToken,
@@ -39,6 +42,7 @@ import { buildBookingDetailPath, ScreenRegistryEntry } from '../modules/screenRe
 import {
   formatInrFromPaise,
   formatKolkataDateTime,
+  upcomingClinicDates,
 } from '../modules/sharedPolicies';
 import {
   AppointmentStatus,
@@ -50,6 +54,8 @@ import {
 } from '../types/domain';
 
 interface StaffPortalScreenProps {
+  queueStates: QueueUpdates;
+  setQueueStates: React.Dispatch<React.SetStateAction<QueueUpdates>>;
   route: ScreenRegistryEntry;
   subView: 'bookings' | 'queue';
   catalogueItems?: readonly CentralCatalogueItem[];
@@ -60,6 +66,8 @@ interface StaffPortalScreenProps {
 }
 
 export function StaffPortalScreen({
+  queueStates,
+  setQueueStates,
   route,
   subView,
   catalogueItems = CENTRAL_CATALOGUE_ITEMS,
@@ -83,11 +91,13 @@ export function StaffPortalScreen({
   const [delayMinutes, setDelayMinutes] = useState(20);
   const [delayThresholdConfigured, setDelayThresholdConfigured] = useState(false);
   const [queueAuditReason, setQueueAuditReason] = useState('');
-  const [doctorUnavailableActive, setDoctorUnavailableActive] = useState(false);
+  const [unavailableIds, setUnavailableIds] = useState<string[]>([]);
+  const [practitionerId, setPractitionerId] = useState('');
+  const practitioners = SYNTHETIC_RESOURCES.filter(r => r.category !== ResourceCategory.LAB_RESOURCE &&
+    (activeBranchScope === 'ALL' || r.branchId === activeBranchScope));
+  const practitioner = practitioners.find(r => r.id === practitionerId);
+  const unavailable = practitioner && unavailableIds.includes(practitioner.id);
 
-  const [queueStates, setQueueStates] = useState<Record<string, QueueWorkflowState>>(
-    {}
-  );
   const [gatewayError, setGatewayError] = useState<AppStructuredError | null>(null);
   const [verifiedSuccess, setVerifiedSuccess] = useState<string | null>(null);
   const [deskInfoNotice, setDeskInfoNotice] = useState<string | null>(null);
@@ -98,7 +108,7 @@ export function StaffPortalScreen({
     activeRole.role
   );
 
-  const query = searchTerm.trim().toLowerCase();
+  const query = subView === 'bookings' ? searchTerm.trim().toLowerCase() : '';
   const filtered = appointments.filter(
     (a) =>
       !query ||
@@ -108,11 +118,7 @@ export function StaffPortalScreen({
   );
 
   const getRowState = (id: string, status: AppointmentStatus): QueueWorkflowState => {
-    if (queueStates[id]) return queueStates[id];
-    if (status === AppointmentStatus.CHECKED_IN) return 'CHECKED_IN';
-    if (status === AppointmentStatus.COMPLETED) return 'COMPLETED';
-    if (status === AppointmentStatus.CANCELLED) return 'CANCELLED';
-    return 'WAITING';
+    return queueStates[id] ?? queueState(status);
   };
 
   const handleManualCreate = async (e: React.FormEvent) => {
@@ -124,30 +130,36 @@ export function StaffPortalScreen({
     setDeskInfoNotice(null);
 
     try {
-      const item =
-        catalogueItems.find((i) => i.id === manualServiceId) ?? catalogueItems[0];
-      const targetBranch =
-        activeBranchScope === 'ALL' ? item.branches[0] : activeBranchScope;
-
+      const item = manualSelectedItem;
+      if (!manualResource) {
+        setDeskInfoNotice('No matching resource at this branch. Select another service.');
+        return;
+      }
+      if (unavailableIds.includes(manualResource.id)) {
+        setDeskInfoNotice('Choose an available practitioner.');
+        return;
+      }
+      const targetBranch = manualResource.branchId;
+      const slotStartUtcIso = `${upcomingClinicDates()[0].datePrefix}T04:00:00.000Z`;
       const res = await reserveSlotViaUnifiedEngine({
         channel: 'STAFF_PORTAL',
         actorRole: activeRole.role,
         branchId: targetBranch,
-        assignedBranchId: targetBranch,
+        assignedBranchId: activeBranchScope === 'ALL' ? targetBranch : activeBranchScope,
         item,
-        resourceId: manualResourceId,
+        resourceId: manualResource.id,
         patientId: manualPatientRef,
-        slotStartUtcIso: '2026-12-13T04:00:00.000Z',
+        slotStartUtcIso,
         durationMinutes: 30,
         paymentMode: manualPaymentMode,
-        rebookingAfter30DaysConsent: true,
-        idempotencyKey: createCorrelationId('stf_uni'),
+        rebookingAfter30DaysConsent: false,
+        idempotencyKey: reservationKey({ slotStartUtcIso, targetBranch, service: item.id, resource: manualResource.id, manualPatientRef, manualPaymentMode }),
       });
       if (!res.ok) {
         setGatewayError(res.error);
       } else {
         setVerifiedSuccess(
-          `Walk-in / manual booking confirmed via unified reservation engine (${res.correlationId}).`
+          `Manual booking request received. Verify appointment status (${res.correlationId}).`
         );
       }
     } finally {
@@ -155,6 +167,7 @@ export function StaffPortalScreen({
     }
   };
 
+  const transitionKey = useOperationKey('queue');
   const handleQueueTransition = async (
     id: string,
     fromState: QueueWorkflowState,
@@ -180,17 +193,17 @@ export function StaffPortalScreen({
     setIsSubmitting(true);
     try {
       const res = await apiClient.requestWithTimeout(
-        `/api/v1/staff/queue/${encodeURIComponent(id)}/transition`,
+        toState === 'CHECKED_IN' && fromState === 'WAITING'
+          ? `/api/v1/appointments/${encodeURIComponent(id)}/check-in`
+          : `/api/v1/staff/queue/${encodeURIComponent(id)}/transition`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          idempotencyKey: createCorrelationId('q_tx'),
+          idempotencyKey: transitionKey({id,fromState,toState,reason: queueAuditReason.trim()}),
           body: JSON.stringify({
             fromState,
             toState,
             auditReason: queueAuditReason.trim() || undefined,
-            outboxEvent: check.data?.outboxEvent,
-            sseTopic: check.data?.sseTopic,
           }),
         }
       );
@@ -201,9 +214,14 @@ export function StaffPortalScreen({
         );
         return;
       }
+      if (!res.data || typeof res.data !== 'object' || !('state' in res.data) || res.data.state !== toState) {
+        setDeskInfoNotice('Queue transition not confirmed. Check the desk snapshot before retrying.');
+        return;
+      }
       setQueueStates((prev) => ({ ...prev, [id]: toState }));
+      setQueueAuditReason('');
       setVerifiedSuccess(
-        `${actionLabel} persisted (${fromState} -> ${toState}) and queued for SSE broadcast.`
+        `${actionLabel} confirmed (${fromState} -> ${toState}).`
       );
     } finally {
       setIsSubmitting(false);
@@ -211,11 +229,15 @@ export function StaffPortalScreen({
   };
 
   const handleAtomicCallNext = async () => {
-    const queueCandidates = filtered.map((apt) => ({
+    const queueCandidates = appointments.filter(apt => !practitioner || apt.practitionerId === practitioner.id).map((apt) => ({
       id: apt.id,
       queueSequence: apt.queueSequence,
       state: getRowState(apt.id, apt.status),
     }));
+    if (new Set(appointments.map(a => a.practitionerId)).size > 1 && !practitioner) {
+      setDeskInfoNotice('Choose a practitioner before calling the next token.');
+      return;
+    }
     const nextCandidate = selectNextEligibleQueuePatient(queueCandidates);
     if (!nextCandidate) {
       setDeskInfoNotice(
@@ -226,24 +248,25 @@ export function StaffPortalScreen({
     await handleQueueTransition(
       nextCandidate.id,
       nextCandidate.state,
-      'IN_CONSULT',
+      'CALLED',
       `Atomic Call Next (${formatQueueToken(nextCandidate.queueSequence)})`
     );
   };
 
   const handleToggleDoctorUnavailable = async () => {
-    if (isSubmitting) return;
+    if (!practitioner || isSubmitting || unavailable) return;
     setGatewayError(null);
     setVerifiedSuccess(null);
     setDeskInfoNotice(null);
     setIsSubmitting(true);
     try {
-      const nextFlag = !doctorUnavailableActive;
       const res = await apiClient.requestWithTimeout(
         '/api/v1/staff/practitioners/unavailable',
         {
           method: 'POST',
-          idempotencyKey: createCorrelationId('doc_unavail'),
+          idempotencyKey: transitionKey({ unavailable: practitioner.id }),
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ practitionerId: practitioner.id, branchId: practitioner.branchId }),
         }
       );
       if (!res.ok) {
@@ -253,10 +276,8 @@ export function StaffPortalScreen({
         );
         return;
       }
-      setDoctorUnavailableActive(nextFlag);
-      setVerifiedSuccess(
-        'Practitioner marked unavailable; new slots blocked and 5-hour auto-refund timer started.'
-      );
+      setUnavailableIds(previous => [...previous, practitioner.id]);
+      setVerifiedSuccess('Unavailability request received. Check the schedule and notification status separately.');
     } finally {
       setIsSubmitting(false);
     }
@@ -278,22 +299,14 @@ export function StaffPortalScreen({
     hasVerifiedPayoutDetails: false,
   });
 
-  const orderedQueueMembers = filtered.map((apt) => {
-    const st = getRowState(apt.id, apt.status);
-    return {
-      token: formatQueueToken(apt.queueSequence),
-      isWaitingOrCheckedIn:
-        st === 'WAITING' || st === 'CHECKED_IN' || st === 'CALLED' || st === 'HELD',
-    };
-  });
-
-  const manualSelectedItem =
-    catalogueItems.find((i) => i.id === manualServiceId) ?? catalogueItems[0];
-  const eligibleManualResources = SYNTHETIC_RESOURCES.filter((r) =>
-    manualSelectedItem?.stream === 'DIAGNOSTIC_LAB'
-      ? r.category === ResourceCategory.LAB_RESOURCE
-      : r.category !== ResourceCategory.LAB_RESOURCE
+  const reservationKey = useOperationKey('desk');
+  const manualItems = catalogueItems.filter(item =>
+    getEndpointContract(item.stream === 'DIAGNOSTIC_LAB' ? 'API-04' : 'API-03')?.allowedRoles.includes(activeRole.role) &&
+    item.availabilityStatus !== 'UNVERIFIED_AVAILABILITY' && bookingResources(item, activeBranchScope).length > 0
   );
+  const manualSelectedItem = manualItems.find(item => item.id === manualServiceId) ?? manualItems[0];
+  const eligibleManualResources = manualSelectedItem ? bookingResources(manualSelectedItem, activeBranchScope) : [];
+  const manualResource = eligibleManualResources.find(r => r.id === manualResourceId) ?? eligibleManualResources[0];
 
   return (
     <div className="space-y-6">
@@ -395,11 +408,11 @@ export function StaffPortalScreen({
               >
                 <select
                   aria-label="Manual desk service selection"
-                  value={manualServiceId}
+                  value={manualSelectedItem?.id ?? ''}
                   onChange={(e) => setManualServiceId(e.target.value)}
                   className="min-h-[44px] rounded-xl border border-[#D8D0BE] bg-[#F9F7F1] px-3 py-2 text-xs text-[#082447]"
                 >
-                  {catalogueItems.map((item) => (
+                  {manualItems.map((item) => (
                     <option key={item.id} value={item.id}>
                       {item.title} — {formatCataloguePrice(item.pricePaise)}
                     </option>
@@ -407,14 +420,11 @@ export function StaffPortalScreen({
                 </select>
                 <select
                   aria-label="Manual desk practitioner or lab resource"
-                  value={manualResourceId}
+                  value={manualResource?.id ?? ''}
                   onChange={(e) => setManualResourceId(e.target.value)}
                   className="min-h-[44px] rounded-xl border border-[#D8D0BE] bg-[#F9F7F1] px-3 py-2 text-xs text-[#082447]"
                 >
-                  {(eligibleManualResources.length > 0
-                    ? eligibleManualResources
-                    : SYNTHETIC_RESOURCES
-                  ).map((res) => (
+                  {eligibleManualResources.map((res) => (
                     <option key={res.id} value={res.id}>
                       {res.displayLabel}
                     </option>
@@ -445,7 +455,8 @@ export function StaffPortalScreen({
                     Cashfree 100% Full
                   </option>
                 </select>
-                <Button type="submit" variant="primary" disabled={isSubmitting}>
+                <p className="text-xs">Requested window: tomorrow, 09:30–10:00 IST. Capacity requires server confirmation.</p>
+                <Button type="submit" variant="primary" disabled={isSubmitting || !manualResource || !manualPatientRef.trim() || manualSelectedItem?.availabilityStatus === 'UNVERIFIED_AVAILABILITY'}>
                   <CalendarPlus className="w-4 h-4" aria-hidden="true" />
                   <span>
                     {isSubmitting ? 'Validating...' : 'Reserve Desk Slot'}
@@ -476,7 +487,7 @@ export function StaffPortalScreen({
                             ? 'danger'
                             : 'warning'
                       }
-                      label={`${apt.status} (Synthetic Server State)`}
+                      label={`${queueStates[apt.id] ?? apt.status} (Synthetic Server State)`}
                     />
                   </div>
                 ))}
@@ -526,7 +537,7 @@ export function StaffPortalScreen({
                                   ? 'danger'
                                   : 'warning'
                             }
-                            label={`${apt.status} · ${formatInrFromPaise(apt.advancePaidPaise)}`}
+                            label={`${queueStates[apt.id] ?? apt.status} · ${formatInrFromPaise(apt.advancePaidPaise)}`}
                           />
                         </td>
                         <td className="py-3 px-6 text-right">
@@ -587,14 +598,19 @@ export function StaffPortalScreen({
               </section>
 
               <section className="rounded-xl border border-[#E2DDD0] bg-white p-5 space-y-3 text-xs">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="font-bold text-sm text-[#082447] flex items-center gap-2">
                     <ShieldAlert className="w-4 h-4 text-[#7A5912]" aria-hidden="true" />
                     <span>Doctor Unavailability &amp; Cash Payout Gate (POL-04)</span>
                   </div>
+                  <select className="max-w-full min-h-10" aria-label="Practitioner for Call Next and availability"
+                    value={practitioner?.id ?? ''} onChange={e => setPractitionerId(e.target.value)}>
+                    <option value="">Choose practitioner for Call Next</option>
+                    {practitioners.map(r => <option key={r.id} value={r.id}>{r.displayLabel}</option>)}
+                  </select>
                   <Button
                     variant="outline"
-                    disabled={isSubmitting}
+                    disabled={isSubmitting || unavailable || !practitioner}
                     onClick={handleToggleDoctorUnavailable}
                     className="min-h-[34px] px-2.5 py-1 text-[11px]"
                   >
@@ -618,10 +634,10 @@ export function StaffPortalScreen({
             </div>
 
             <section className="rounded-xl border border-[#E2DDD0] bg-white p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
-              <div className="flex flex-1 items-center gap-3">
+              <div className="flex flex-1 min-w-0 flex-col sm:flex-row sm:items-center gap-3">
                 <label
                   htmlFor="queue-audit-reason"
-                  className="font-semibold text-[#082447] whitespace-nowrap"
+                  className="font-semibold text-[#082447]"
                 >
                   Audit Reason (Skip / Hold / No-Show / Cancel):
                 </label>
@@ -631,7 +647,7 @@ export function StaffPortalScreen({
                   value={queueAuditReason}
                   onChange={(e) => setQueueAuditReason(e.target.value)}
                   placeholder="Required for Skip, Hold, No-Show, or Cancel transitions"
-                  className="flex-1 min-h-[38px] rounded-xl border border-[#D8D0BE] bg-[#F9F7F1] px-3 py-1.5 text-xs text-[#082447]"
+                  className="min-w-0 flex-1 min-h-[38px] rounded-xl border border-[#D8D0BE] bg-[#F9F7F1] px-3 py-1.5 text-xs text-[#082447]"
                 />
               </div>
               <Button
@@ -664,7 +680,7 @@ export function StaffPortalScreen({
                   {filtered.map((apt) => {
                     const token = formatQueueToken(apt.queueSequence);
                     const state = getRowState(apt.id, apt.status);
-                    const ahead = countActualPatientsAhead(orderedQueueMembers, token);
+                    const ahead = patientsAhead(appointments, apt, queueStates);
                     return (
                       <tr key={apt.id} className="hover:bg-slate-50/70">
                         <td className="py-3 px-6 font-mono font-bold text-[#082447]">
@@ -708,7 +724,7 @@ export function StaffPortalScreen({
                               type="button"
                               disabled={isSubmitting}
                               onClick={() =>
-                                handleQueueTransition(apt.id, state, 'IN_CONSULT', 'Call Next')
+                                handleQueueTransition(apt.id, state, 'IN_CONSULT', 'Start Consult')
                               }
                               className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[#082447] text-[11px] font-semibold text-white hover:bg-[#0D3466] inline-flex items-center gap-1"
                             >

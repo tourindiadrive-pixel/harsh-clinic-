@@ -20,7 +20,6 @@ ALTER TABLE clinical_encounters DROP CONSTRAINT IF EXISTS clinical_encounters_ap
 ALTER TABLE clinical_encounters ADD CONSTRAINT clinical_encounters_appointment_id_fkey 
     FOREIGN KEY (appointment_id) REFERENCES appointments(id) ON DELETE RESTRICT;
 
-ALTER TABLE payments_attempts DROP CONSTRAINT IF EXISTS payments_attempts_entity_reference_id_fkey;
 -- Note: entity_reference_id bridges appointment or diagnostic order without cascade delete.
 
 -- 3. Add relational integrity constraints for family grants and patient isolation

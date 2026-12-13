@@ -1,0 +1,93 @@
+# PRECURE development tracker
+
+**Release: BLOCKED · 2026-12-13 08:58 UTC · Current evidence: [S17](tracking/S17.md).**
+
+**302 pytest + 122 Node = 424 passed, 0 failed, 0 skipped, 18 NOT_VERIFIED (442 tracked).** Post-S16 checkout, family, worker and configuration regressions passed locally. [External gate procedures](RELEASE_RUNBOOK.md#staging-handoff) · [Outstanding IDs](../tests/not-verified.json).
+
+[Local setup and API limits](LOCAL_API.md) · [Execution history](EXECUTION_TRACKER.md) · [Project decisions](PROJECT_MEMORY.md). The 15 workstreams and eight overlapping modules below are not additional tests.
+
+## Status rules
+
+`TODO` = not started. `IN_PROGRESS` = partial implementation with work that can continue. `PASS` = stated scope verified by evidence. `FAIL` = observed failure still open. `BLOCKED` = missing prerequisite prevents acceptance. `NOT_VERIFIED` = insufficient evidence to judge. A dash means the layer does not apply, not a pass. Owners are proposed responsible roles, not named assignees. Tests and file paths are indexed in [S17](tracking/S17.md), [S16](tracking/S16.md), [S15](tracking/S15.md), [S14](tracking/S14.md), [S13](tracking/S13.md), [S12](tracking/S12.md), [S11](tracking/S11.md), [S10](tracking/S10.md), [S9](tracking/S9.md), [S8](tracking/S8.md), [S7](tracking/S7.md), [S6](tracking/S6.md), [S5](tracking/S5.md), [S4](tracking/S4.md), [S3](tracking/S3.md), [S2](tracking/S2.md) and [historical S1](tracking/S1.md).
+
+## Workstreams
+
+**01 is scoped to this checkout only.** Legacy regression remains open under 15. In the database column, `PASS` covers only the named disposable PostgreSQL 17.12 checks. Status is for the **named local scope** only. PASS does not cover the outstanding provider, production, approval or follow-up work in the final columns. No row claims production verification. Backend evidence is local only. Evidence keys refer to E3–E18; T/other gate IDs refer to [the outstanding checks](../tests/not-verified.json).
+
+| ID | Work | Status | Frontend / local code | Connected backend | Database evidence | Provider evidence | Owner → dependency and next action |
+|---|---|---|---|---|---|---|---|
+| 01 | Repository & regression | PASS | Typecheck, build, B/U | PASS: local FastAPI tests | PASS: v1.1 + Alembic through S15 on PostgreSQL | — | Engineering → run `npm run verify:local` on each revision; reconcile legacy baseline separately. |
+| 02 | Branch, identity & RLS | PASS | PASS: session-bound branch and family access | PASS: serialized invitations, consent, expiry and revocation | PASS: branch proxy policies, member checks and non-owner grants | NOT_VERIFIED: legal authority | Privacy/DB → verify guardian eligibility and deployed role assignments (T09/T10). |
+| 03 | Catalogue & verified data | IN_PROGRESS | PASS: local branch switching, server slots, no sample fallback | PASS: shared read, agent date/resource and reservation filters | PASS: approval, price, capacity and normalized archive resource mapping | NOT_VERIFIED: Redis, maps, live feed | Clinic/DB → verify entity, branches, credentials, services, rates and protocols; reconcile PATHLAB and test cache invalidation (CATALOGUE). |
+| 04 | Login & sessions | PASS | PASS: test registration, profile, other-device revocation and logout | PASS: sandbox OTP, signed synthetic OIDC and session lifecycle and non-renewing family polls | PASS: challenge replay, cooldown, lockout, expiry, device cap and rotation | NOT_VERIFIED: live Google/OTP | Identity → approve HTTPS, phone proof, SMS and abuse controls (T09). |
+| 05 | Booking & Cashfree | PASS | PASS: self and proxy checkout, confirmed draft cleanup, session-bound sync; SDK success not trusted | PASS: intercepted create/conflict lookup, raw HMAC, exact INR, capture proof and merchant-bound reconciliation | PASS: one capture, capacity and event under concurrent replay; rollback and late capture review | NOT_VERIFIED: real sandbox and production Cashfree | Payments/QA → approve test merchant, HTTPS callback, capture settings, restart, late recovery and settlement (T02/T03/T11). |
+| 06 | Queue & reminders | PASS | PASS: signed passes, scan, SSE and polling fallback | PASS: expiry recheck after admission, lane locks, Call Next and dry-run reminders | PASS: commit notifications, lane contention, stale version, availability and outbox | BLOCKED: delivery | Operations → approve 60/30-minute policy and threshold; validate deployed roster, scanner hardware, proxy resync and scheduler (QR/T07/T20/SSE). |
+| 07 | Refunds & recovery | PASS | PASS: local cancellation, refund status and patient replacement after desk action | PASS: cancellation, adjustments, choices and intercepted stale refund checks | PASS: locked posting, worker lease, capture collision rollback, discrepancy audit and choice tick | NOT_VERIFIED: real Cashfree and payout | Finance/Backend → verify approved merchant, scheduler restart, notifications and settlement (T02/T05/T11). |
+| 08 | Clinical & lab | PASS | PASS: doctor → choice → release, patient and guardian download | PASS: scoped orders, stages, actor-bound expiring single-use download | PASS: version and consent checks, redemption race, archive mapping and rollback | NOT_VERIFIED: real PATHLAB and private PDF storage | Clinical/DB/Privacy → approve roles, consent and signing; map legacy schema and validate private report access (T10/T18). |
+| 09 | POS, invoices & ledger | PASS | PASS: shifts, credit notes, PDFs, consolidated bills | PASS: local split settlement, credit caps, employer tariff and limit | PASS: locked drawer, variance audit, balanced postings, source exclusion | NOT_VERIFIED: statutory tax, accounting and gateway | Finance → approve contracts, series, journal, cash and settlement (T11/BILLING). |
+| 10 | CRM, VIP, CSV & feedback | PASS | PASS: moderation, masked export, VIP audience and dry run | PASS: branch aggregate preview, explicit marketing opt-in, employer linking | PASS: separate consent revision, dispatch recheck and replay | BLOCKED: external campaigns | CRM → approve publication, audience rules and delivery (T13/T14). |
+| 11 | Staff & reporting | PASS | PASS: daily and cashier shift views | PASS: local membership/grant reports, branch queue and drawer | PASS: role denial, day totals and counted versus expected shift cash | NOT_VERIFIED: field reconciliation | Operations → verify assignments, real shift controls and hardware (T11/QR). |
+| 12 | WhatsApp, email & SMS | PASS | PASS: preferences, simulation and campaign preview | PASS: local preferences and dry-run intent commands, three channel contracts | PASS: consent, dedupe, retry cap, dead letters, dry-run restart and audited retry tick | NOT_VERIFIED: live Brevo and channel delivery | Messaging/QA → approve templates, sender and consent; verify isolated provider, callbacks, scheduling and restart (T14/T20). |
+| 13 | AI, voice & MCP | IN_PROGRESS | PASS: local host and transcript checks; browser gate off | PASS: local authenticated tool binding for availability and self-booking | PASS: scoped hold, confirmation, rollback and durable replay | BLOCKED: external AI, voice and MCP | Integration/Privacy → approve channel authentication, review UI, per-tool permissions, audit sink and staging (T16). |
+| 14 | Seven-scenario audit | PASS | PASS: connected errors, recovery and route inventory | PASS: seven local fault groups | PASS: scoped reads, worker restart, contention, replay and rollback | NOT_VERIFIED: deployed faults | QA → repeat [R1–R7](SEVEN_SCENARIO_AUDIT.md) on staging, including process kill and multi-worker recovery. |
+| 15 | Security, load, restore & release | PASS | PASS: local release gate, CSP, inventories and profiled control sweep | PASS: enabled staging and production boot denials, API headers, peer limits and 56-request smoke | PASS: synthetic cold copy and normalized forward/rollback/forward; managed restore NOT_VERIFIED | NOT_VERIFIED: managed recovery, hosting and external integrations | Release/QA/Data → [runbook](RELEASE_RUNBOOK.md), approved backup and staging profile, hosted checks and owner sign-off (T18/LOAD/SSE/RELEASE). |
+
+## Application module crosswalk
+
+These are the eight entries in [the module registry](../src/modules/moduleRegistry.ts), not eight additional completed features. Each inherits the layer evidence, owners and actions of the referenced rows. Backlog references use [deliveryBacklog.ts](../src/modules/deliveryBacklog.ts).
+
+| Module | Status | Workstreams / backlog | Missing acceptance evidence |
+|---|---|---|---|
+| MOD-01 Public storefront & branch booking | IN_PROGRESS | 03, 05, 12–13 · BL-03/04/10 | Local feed, self and proxy booking, signed capture and session-bound recovery and confirmed draft cleanup verified; need business approvals, cache invalidation and real merchant evidence |
+| MOD-02 Patient & family portal | PASS | 02, 04–08, 10 · BL-02/03/05/06/08 | Local synthetic onboarding, proxy booking, idle-safe polling, signed check-in, guardian download and revocation passed; require live identity, privacy approval and cloud verification |
+| MOD-03 Doctor & dietitian | PASS | 08 · BL-06 | Local connected signing, verifier recheck and clinician access revocation tested; need credential review and legal signature |
+| MOD-04 Laboratory & diagnostic orders | PASS | 08 · BL-06 | Local lab stages, encrypted retrieval and synthetic import tested; need approved native mapping and real cloud controls |
+| MOD-05 Staff desk, calendar, POS & register | PASS | 05–06, 09, 11 · BL-05/07/11 | Local scan with expiry rollback, SSE, POS, drawer close and audit passed; require device, roster and deployed reconciliation |
+| MOD-06 Admin CRM, campaigns & loyalty | IN_PROGRESS | 10–12 · BL-08/09 | Local moderation, VIP segmentation and marketing consent dry run passed; loyalty scope, publication and real delivery pending |
+| MOD-07 Finance, corporate billing, refunds & invoices | PASS | 07, 09 · BL-07 | Local synthetic consolidated invoices, credit limits, adjustments, PDFs, payment replay, worker mismatch and refund checks passed; require accountant, settlement and employer approval |
+| MOD-08 Governance, notifications, agents & integrations | IN_PROGRESS | 01–02, 11–15 · BL-01/02/09/10/12 | Local retries, tools, migration, restore, fixed gate inventory and local deployment guards verified; need policy approval, external delivery, approved voice/MCP transport, hosted CI, staged load and real recovery evidence |
+
+**Other scope:** Signed QR and authenticated scan `PASS` locally; physical devices and deployment `NOT_VERIFIED` (QR). Inventory, payroll, insurance, pharmacy and specialty clinical modules are each `BLOCKED` pending separate owner approval under [BL-11 / delivery phases](../src/modules/deliveryPhases.ts). The [bounded worker](../app/workers/reconcile.py) verifies intercepted stale Cashfree orders and submitted refunds and retries dry-run notifications. No hosted schedule or live delivery was enabled. The [worker contracts](../src/workers/workerContracts.ts) are not themselves daemons.
+
+## Evidence and phase history
+
+**Revision for E1–E18:** branch `arena/7e8b9ef9-harsh-clinic`, HEAD/base `27cacba96f53e838f45608de44a80529c89ccdf4` **plus uncommitted changes**. This is the only commit visible in the shallow clone; it is not a commit of the fixes. Local runs only; no hosted run URL available. [Current paths, per-suite results and open gates](tracking/S17.md).
+
+- **E1 · 2026-12-13T01:36:51.744Z · Engineering/QA · PASS (local only).** `npm run lint`, `npm run build`, `npm test`, `git diff --check`. **TOTAL 121 = PASS 104 + FAIL 0 + SKIPPED 0 + NOT_VERIFIED 17**. U unit 57, S security 7, I synthetic integration 3, H loopback HTTP 6, D database 9, B browser 22. Six widths, 156 route/width checks. Build warning: 717 kB JS chunk. [Debugging evidence](DEBUGGING.md) supersedes the earlier [87-test run](TESTING.md). No end-to-end provider evidence. Next: 02.
+- **E2 · 2026-12-13T01:49:44Z · Engineering · PASS (documentation consistency only).** Inspected source, contracts, SQL, Git inventory and the existing `test-results/results.json`. The local cross-check and `git diff --check` passed; see S1. Documentation only; E1 was not rerun as part of E2. Next: maintain this register on every phase, including failed or blocked work.
+
+- **E3 · 2026-12-13T02:05:43Z · Engineering/QA · PASS (local integration scope only).** [S2 paths, commands, results, blockers and next actions](tracking/S2.md). `npm run test:backend` 20 passed; `npm test` 106 passed (U 57, S 8, I 3, H 7, D 9, B 22). T01 and T19 now have local HTTP evidence. The 15 remaining gates are not skips. No hosted run or provider sandbox was used.
+
+- **E4 · 2026-12-13T02:26:58.213Z · Identity/QA · PASS (local only).** [S3 exact 23 paths, commands, artifacts and remaining blockers](tracking/S3.md). `npm run test:backend` 36 passed, `npm test` 108 passed after isolating the browser sweep. 15 NOT_VERIFIED including live T09. No deployment.
+
+- **E5 · 2026-12-13T02:47:23.813Z · Engineering/QA · PASS (local scope).** [S4 exact 24 paths, audit, commands, artifacts and blockers](tracking/S4.md). `npm run test:backend` 61 passed; `npm test` 111 passed. 16 NOT_VERIFIED including the new CATALOGUE gate. No live approval or deployment.
+
+- **E6 · 2026-12-13T03:27:01.889Z · Payments/QA · PASS (local only).** [S5 exact 20 paths, audit, commands, artifacts and blockers](tracking/S5.md). `npm run test:backend` 82 passed; `npm test` 112 passed. T02/T03 remain among 16 NOT_VERIFIED. No real charge, sandbox network call or deployment.
+
+- **E7 · 2026-12-13T03:48:24.161Z · Engineering/Payments/QA · PASS (local only).** [S6 exact 21 paths, audit, commands, artifacts and blockers](tracking/S6.md). `npm run test:backend` 101 passed; `npm test` 114 passed. T02/T05/T11 remain among 16 NOT_VERIFIED. No provider network, settlement or deployment.
+
+- **E8 · 2026-12-13T04:15:49.802Z · Engineering/QA · PASS (local only).** [S7 exact 12 paths, audit, commands, artifacts and blockers](tracking/S7.md). `npm run test:backend` 122 passed; `npm test` 114 passed. T11/BILLING remain among 16 NOT_VERIFIED. No statutory issuance, provider calls or deployment.
+
+- **E9 · 2026-12-13T04:25:23.213Z · Engineering/QA · PASS (local only).** [S8 exact 17 paths, audit, commands, artifacts and blockers](tracking/S8.md). `npm run test:backend` 143 passed; `npm test` 115 passed. T10/T18 remain among 16 NOT_VERIFIED. No live report, provider call or deployment.
+
+- **E10 · 2026-12-13T04:33:29.170Z · Engineering/QA · PASS (local only).** [S9 exact 12 paths, audit, commands, artifacts and blockers](tracking/S9.md). `npm run test:backend` 152 passed; `npm test` 115 passed. T10/T18 remain among 16 NOT_VERIFIED. No private report, live provider or deployment.
+
+- **E11 · 2026-12-13T04:51:56.008Z · Engineering/Messaging/QA · PASS (local only).** [S10 exact 18 paths, audit, commands, artifacts and blockers](tracking/S10.md). `npm run test:backend` 189 passed; `npm test` 116 passed. T14/T20 remain among 16 NOT_VERIFIED. No real messages, provider calls or deployment.
+
+- **E12 · 2026-12-13T05:23:54.860Z · Engineering/Integration/QA · PASS (local only).** [S11 exact 22 paths, audit, commands, artifacts and blockers](tracking/S11.md). `npm run test:backend` 224 passed; `npm test` 119 passed. T16 now separately tracked among 17 NOT_VERIFIED. No live AI, telephony, MCP listener or deployment.
+
+- **E13 · 2026-12-13T06:04:44.998Z · Engineering/QA/Release · PASS (local only).** [S12 exact 18 paths, audit, commands, artifacts and blockers](tracking/S12.md). `npm run verify:local` 235 backend + 119 Node passed, plus local cold-copy reconciliation. RELEASE added to 18 NOT_VERIFIED. No hosted, staging, managed restore or deployment results.
+
+- **E14 · 2026-12-13T06:31:50.448Z · Engineering / QA · PASS (local checks only), release BLOCKED.** [S13: 33 paths, audit, commands, results and blockers](tracking/S13.md). HEAD `27cacba96f53e838f45608de44a80529c89ccdf4` plus uncommitted changes. `npm run verify:local`: 257 backend and 119 Node passes; 0 failed, 0 skipped, 18 NOT_VERIFIED. No hosted run, deployment or live provider traffic.
+
+- **E15 · 2026-12-13T07:08:31.783Z · Engineering / QA / Data · PASS (S14 local contracts); release BLOCKED.** [S14: exact 33 paths, tests, hashes and next actions](tracking/S14.md). HEAD `27cacba96f53e838f45608de44a80529c89ccdf4` plus uncommitted changes. `npm ci`, `npm run test:rollback`, `npm run verify:local`: 271 backend + 119 Node passes; 0 failed, 0 skipped, 18 NOT_VERIFIED. No hosted URL, live provider traffic or deployment.
+
+- **E16 · 2026-12-13T07:40:13.966Z · Engineering / QA / Data · PASS (S15 local contracts); release BLOCKED.** [S15: exact 42 paths, tests, hashes and next actions](tracking/S15.md). HEAD `27cacba96f53e838f45608de44a80529c89ccdf4` plus uncommitted changes. `npm ci`, `npm run test:rollback`, `npm run verify:local`: 285 backend + 119 Node passes; 0 failed, 0 skipped, 18 NOT_VERIFIED. No hosted URL, live provider traffic or deployment.
+
+- **E17 · 2026-12-13T07:51:23.746Z · Payments / QA · PASS (local Module 05); release BLOCKED.** [S16: exact 16 paths, audit, evidence and next actions](tracking/S16.md). HEAD `27cacba96f53e838f45608de44a80529c89ccdf4` plus working changes. `npm run verify:local`: 296 backend + 120 Node = 416 passes, 0 failed, 0 skipped, 18 NOT_VERIFIED (434 tracked). No hosted run, real provider calls, charges or deployment.
+
+- **E18 · 2026-12-13T08:58:15.504Z · Engineering / QA · PASS (local audit); release BLOCKED.** [S17: exact 23 paths, results, hashes and blockers](tracking/S17.md). HEAD `27cacba96f53e838f45608de44a80529c89ccdf4` plus working changes. `npm run test:rollback` and unfiltered `npm run verify:local`: 302 pytest + 122 Node = 424 passed, 0 failed, 0 skipped, 18 NOT_VERIFIED (442 tracked). No hosted run or staging access used. Next: release lead to obtain an approved isolated deployment and coordinate the [18 gate procedures](RELEASE_RUNBOOK.md#staging-handoff).
+
+## Phase update contract
+
+Follow [the repository instructions](../AGENTS.md). Update current rows and append evidence; do not overwrite earlier snapshots. Use a new `docs/tracking/S<n>.md` for each phase. Capture phase-start inventory as well as final `git status --porcelain=v1 -uall` and `git diff --name-status HEAD` so inherited edits are not credited to the wrong phase. For each change record UTC, owner, base and resulting SHA or dirty state, exact paths, command/environment, sanitized expected vs actual, counts, artifact/run URL or reason unavailable, remaining blocker and next action. Keep unresolved gates visible until tested; do not promote a module on UI, mock or SQL-only evidence.
