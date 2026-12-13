@@ -1,0 +1,26 @@
+# PRECURE Healthcare — Seven-Scenario Production Engineering Audit (`R1`–`R7`)
+
+**Source Contract:** `Engineering-Practices_38b6f6bc.md`  
+**Audit Date:** 2026-12-12  
+**Repository Baseline:** No application backend repository or `.git` commit SHA was supplied; therefore **production end-to-end compliance for R1–R7 remains `NOT VERIFIED`**. Reusable client/domain safeguards below are implemented and verified in the isolated AI Studio frontend/contract prototype.
+
+---
+
+## Audit Matrix (`R1`–`R7`)
+
+| ID | Scenario | Prototype Safeguard Implemented & Tested | Required Production Repo Control (FastAPI / PostgreSQL / Worker) | Production Status & Unsupported Sandbox Blockers |
+|---|---|---|---|---|
+| **R1** | Payment failed / pending / abandoned checkout | `src/modules/safeguards.ts`: `mapCashfreeWebhookEvent` (enforces official Cashfree contract names `PAYMENT_SUCCESS_WEBHOOK`, `PAYMENT_FAILED_WEBHOOK`, `PAYMENT_USER_DROPPED_WEBHOOK`, `REFUND_STATUS_WEBHOOK`; rejects unverified assumed strings like `refund.processed`), `evaluateCheckoutAttemptRetry` (reuses `PG{YYMMDD}_{12 HEX}`, blocks retry if hold expired). | Signed FastAPI webhook inbox + server polling reconciliation + same-attempt retry without overbooking expired holds. | **NOT VERIFIED in Prod** — Live Cashfree merchant API, browser checkout close/redirect, and webhook delivery cannot run in sandbox. |
+| **R2** | Refund reconciliation, 5h cutoff & cash payout | `src/modules/policyEngine.ts` (`evaluatePatientCancellation`, `evaluateDoctorUnavailableAction`) + `src/modules/safeguards.ts` (`reconcileRefundWebhookEvent`: idempotent event dedup, monotonic out-of-order protection, failed refund ledger balance preservation). | PostgreSQL transactional refund ledger + row lock + async worker Cashfree refund reversal + `Awaiting Payout Details` gate. | **NOT VERIFIED in Prod** — Live Cashfree refund reversal and PostgreSQL financial triggers unsupported in sandbox. |
+| **R3** | Parallel booking race, slot capacity & stock | `src/modules/safeguards.ts` (`allocateSlotAndStockAtomically`: blocks external HTTP inside transaction lock, requires row lock, enforces unique slot conflict check & non-negative inventory). | PostgreSQL `SELECT ... FOR UPDATE` / conditional `UPDATE`, unique partial index on slots, `CHECK (stock >= 0)`. | **NOT VERIFIED in Prod** — Real multi-connection PostgreSQL concurrency test unsupported in sandbox. |
+| **R4** | Runtime crashes, safe errors & worker lease recovery | `src/core/errors.ts` (`safeLog`, `registerGlobalErrorHandlers`, `createStructuredError`), `src/components/shared/ErrorBoundary.tsx`, `src/main.tsx`, `src/modules/safeguards.ts` (`claimOrRecoverWorkerLease`). | FastAPI global exception middleware + Render worker `SKIP LOCKED` lease timeout recovery + `worker_dead_letters`. | **NOT VERIFIED in Prod** — FastAPI ASGI middleware and Render worker process kill recovery unsupported in sandbox. |
+| **R5** | API timeouts, retries, circuit breakers & notifications | `src/core/resilience.ts` (`CircuitBreaker`, `executeWithRetry` jittered backoff for safe/idempotent calls only), `src/api/apiClient.ts` (bounded `AbortController` 3s/8s timeout), `src/modules/safeguards.ts` (`executeCoreFlowWithAsyncNotification`). | `httpx` bounded connect/read timeouts, per-provider circuit breaker, transactional outbox isolating Brevo/WhatsApp/AI delays from bookings. | **NOT VERIFIED in Prod** — Live slow Cashfree/Brevo/WhatsApp simulation and load tests unsupported in sandbox. |
+| **R6** | Idempotency, double-click dedup & body hash check | `src/core/resilience.ts` (`IdempotencyStore`, `computeCanonicalPayloadDigest`), `src/api/apiClient.ts` (`inFlightIdempotencyKeys`), `src/modules/policyEngine.ts` (`validateMutationContext`). | PostgreSQL `idempotency_keys` unique `(scope, key)` with canonical SHA-256 body-hash verification returning HTTP `409` on mismatch. | **NOT VERIFIED in Prod** — Multi-worker PostgreSQL idempotency persistence unsupported in sandbox. |
+| **R7** | Security & abuse (`RLS`, `IDOR`, `XSS`/`SSRF`/`CORS`, webhooks, secrets) | `src/core/security.ts` (`validateExternalUrl`, `validateCorsOrigin`, `verifyCashfreeWebhookSignature`, `SlidingWindowRateLimiter`, `evaluatePrivateDocumentDownload`, `scanTextForForbiddenSecrets`), `src/core/errors.ts` (`buildSafeCsv`, `scrubSensitiveFields`). | PostgreSQL Row-Level Security across branches/patients, parameterized SQLAlchemy queries, short-TTL signed storage URLs, CI SBOM/dependency scan, pinned dependencies/actions, backup/restore & rollback drills. | **NOT VERIFIED in Prod** — PostgreSQL RLS, GitHub Actions CI/SBOM/dependency scan, backup/restore drill, and penetration tests unsupported in sandbox. |
+
+---
+
+## Mandatory Release Blockers
+1. **No Target FastAPI / PostgreSQL / Alembic Repository:** Production code audit (`file:line` in Python backend, SQL migrations, Render deployment) cannot be signed off until the target application repo is connected.
+2. **Unsupported Runtime Verification:** Real PostgreSQL concurrent lock tests, live Cashfree/Brevo timeout/webhook contract verification, CI SBOM/dependency scanning, and backup/restore + rollback drills are blocked in AI Studio.
+3. **Critical Gate Rule:** Production release remains **blocked** for any critical/high unresolved security, money, or data-integrity defect or required skipped test.

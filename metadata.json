@@ -1,0 +1,6 @@
+{
+  "name": "PRECURE Healthcare Foundation",
+  "description": "Isolated prototype foundation for PRECURE Diagnostic Centre and DR.HARSH DIET & NUTRI CLINIC single-organization two-branch architecture.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

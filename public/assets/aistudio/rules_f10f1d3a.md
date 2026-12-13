@@ -1,0 +1,5 @@
+# Mandatory coding-agent rules
+Read 00_MASTER, PRD and relevant contracts before each phase. Locate actual existing code, run baseline and record SHA. No duplicate systems, fake data, hidden errors, fake pass, hardcoded credentials, unrelated rewrites or destructive SQL. Use additive migrations, backwards compatibility and feature flags. Never bypass auth/RLS, weaken tests, or mark skipped as passed. No sensitive health details in logs, analytics, AI free-tier requests, or public pages. No merge/deploy without owner approval. Use official provider documentation, verify cost, region, quotas, privacy terms and signed webhooks. Every mutation validates actor, scope, input, state and idempotency. Every UI button has real action and error/loading states. Update tracker/memory with evidence and blockers. If no application repository is supplied, produce implementation plan only; free-for-dev is not target code.
+
+---
+Document status: proposed development contract; implementation not verified. Source baseline: PATHLAB Enterprise Development Specification rev 1.1 and user-provided clinic details/flyers. See 00_MASTER.md for precedence and decisions.

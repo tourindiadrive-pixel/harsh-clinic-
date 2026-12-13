@@ -1,0 +1,6 @@
+# Product delivery priorities
+P0: protect legacy data and financial integrity, identity/permissions, verified booking, queue, refunds, secure reports, invoice/POS and seven reliability scenarios. P1: public storefront, CRM, feedback, CSV, branch analytics, reminder/delay/recall, approved notifications. P2: conversational WhatsApp, voice assistant, optional specialty/inventory/HR extensions after core reliability and clinical review.
+Dependencies: actual repository and baseline → identity/data → booking/payment → queue/recovery → clinical/lab → finance/CRM → final integrations → release. Public catalogue UI may proceed against approved contracts in parallel. Cost strategy: reuse existing infrastructure, free tiers for development only where suitable; production budgets depend on volume and privacy. Owner approves provider spend, tax and medical claims, reminder conflict and production rollout. Measure conversion, actual wait time, delivery, reconciliation and errors; no patient-level marketing analytics without consent.
+
+---
+Document status: proposed development contract; implementation not verified. Source baseline: PATHLAB Enterprise Development Specification rev 1.1 and user-provided clinic details/flyers. See 00_MASTER.md for precedence and decisions.
