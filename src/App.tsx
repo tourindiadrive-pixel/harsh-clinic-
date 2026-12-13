@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { AiReceptionistModal } from './components/shared/AiReceptionistModal';
 import {
   BookingCheckoutModal,
   BookingIntentMode,
@@ -66,6 +67,7 @@ export default function App() {
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
   const [isContactFormActive, setIsContactFormActive] = useState(false);
   const [isPackageDetailOpen, setIsPackageDetailOpen] = useState(false);
+  const [isAiReceptionistOpen, setIsAiReceptionistOpen] = useState(false);
 
   const [bookingRouteBranch, setBookingRouteBranch] = useState<BranchId>(
     BranchId.JHOTWARA
@@ -180,6 +182,7 @@ export default function App() {
           onCloseMobileNav={() => setIsMobileNavOpen(false)}
           onNavigate={navigate}
           onOpenBooking={(mode) => openQuickBookingModal(mode)}
+          onOpenAiReceptionist={() => setIsAiReceptionistOpen(true)}
         >
           {currentRoute.id === 'SCR-HOME' && (
             <PublicHomeScreen
@@ -252,6 +255,7 @@ export default function App() {
               activeRole={activeRole}
               onSelectRole={handleSelectRole}
               onNavigate={navigate}
+              onOpenAiReceptionist={() => setIsAiReceptionistOpen(true)}
             />
           )}
         </PublicLayout>
@@ -282,6 +286,14 @@ export default function App() {
           }}
         />
 
+        <AiReceptionistModal
+          isOpen={isAiReceptionistOpen}
+          onClose={() => setIsAiReceptionistOpen(false)}
+          onNavigateToBooking={() => navigate('/book')}
+          onNavigateToQueue={() => navigate('/display/queue')}
+          onNavigateToSupport={() => navigate('/support')}
+        />
+
         <FloatingWhatsAppButton
           selectedBranchId={activeWhatsAppBranch}
           viewMode="public"
@@ -295,7 +307,11 @@ export default function App() {
           isContactFormActive={
             isContactFormActive || currentRoute.id === 'SCR-SUPPORT'
           }
-          isAnyModalOpen={bookingModalState.isOpen || isPackageDetailOpen}
+          isAnyModalOpen={
+            bookingModalState.isOpen ||
+            isPackageDetailOpen ||
+            isAiReceptionistOpen
+          }
         />
       </>
     );

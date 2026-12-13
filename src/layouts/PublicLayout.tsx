@@ -1,5 +1,5 @@
 import { ReactNode } from 'react';
-import { Menu, X } from 'lucide-react';
+import { Bot, Menu, X } from 'lucide-react';
 import { Button } from '../components/shared/Button';
 import { PrecureLogo } from '../components/shared/PrecureLogo';
 import { BRANCH_DEFINITIONS, ORGANIZATION_PROFILE } from '../modules/moduleRegistry';
@@ -11,6 +11,7 @@ interface PublicLayoutProps {
   onCloseMobileNav: () => void;
   onNavigate: (path: string) => void;
   onOpenBooking: (mode: 'APPOINTMENT' | 'DIAGNOSTIC_TEST') => void;
+  onOpenAiReceptionist?: () => void;
   children: ReactNode;
 }
 
@@ -29,6 +30,7 @@ export function PublicLayout({
   onCloseMobileNav,
   onNavigate,
   onOpenBooking,
+  onOpenAiReceptionist,
   children,
 }: PublicLayoutProps) {
   const handleNavClick = (path: string) => {
@@ -82,6 +84,18 @@ export function PublicLayout({
 
           {/* Zone 3: 1 primary action on desktop, menu drawer toggle on mobile */}
           <div className="flex items-center gap-2 shrink-0">
+            {onOpenAiReceptionist && (
+              <Button
+                variant="outline"
+                onClick={onOpenAiReceptionist}
+                className="hidden lg:inline-flex min-h-[40px] px-3 py-2 text-xs font-semibold gap-1.5"
+                title="Open AI Clinic Receptionist (Voice & Chat)"
+              >
+                <Bot className="w-3.5 h-3.5 text-[#C99A38]" aria-hidden="true" />
+                <span>AI Receptionist</span>
+              </Button>
+            )}
+
             <Button
               variant="primary"
               onClick={() => handleNavClick('/login')}
@@ -162,11 +176,24 @@ export function PublicLayout({
               </Button>
               <Button
                 variant="outline"
-                className="w-full"
+                className="w-full flex items-center justify-center gap-2"
                 onClick={() => handleNavClick('/login')}
               >
                 Sign In &amp; Portal Access
               </Button>
+              {onOpenAiReceptionist && (
+                <Button
+                  variant="outline"
+                  className="w-full flex items-center justify-center gap-2 border-[#C99A38] text-[#082447] bg-[#FFFDF7]"
+                  onClick={() => {
+                    onCloseMobileNav();
+                    onOpenAiReceptionist();
+                  }}
+                >
+                  <Bot className="w-4 h-4 text-[#C99A38]" aria-hidden="true" />
+                  <span>AI Receptionist (Voice &amp; Chat)</span>
+                </Button>
+              )}
             </div>
           </div>
         )}

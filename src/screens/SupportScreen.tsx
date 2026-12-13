@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Headphones, MessageCircle, PhoneCall, ShieldAlert } from 'lucide-react';
+import { Bot, Headphones, MessageCircle, PhoneCall, ShieldAlert } from 'lucide-react';
 import { apiClient } from '../api/apiClient';
 import { Button } from '../components/shared/Button';
 import { ScreenStateShell } from '../components/shared/ScreenStateShell';
@@ -16,6 +16,7 @@ interface SupportScreenProps {
   activeRole: RoleDefinition;
   onSelectRole: (role: UserRole) => void;
   onNavigate: (path: string) => void;
+  onOpenAiReceptionist?: () => void;
 }
 
 export function SupportScreen({
@@ -24,6 +25,7 @@ export function SupportScreen({
   activeRole,
   onSelectRole,
   onNavigate,
+  onOpenAiReceptionist,
 }: SupportScreenProps) {
   const defaultBranch =
     activeBranchScope === 'ALL' ? BranchId.JHOTWARA : activeBranchScope;
@@ -249,8 +251,19 @@ export function SupportScreen({
             </p>
             <StatusChip
               tone="warning"
-              label="AI Voice / Chatbot Disabled (P2 Flag Off)"
+              label="Telephony / Outbound Calls Disabled · Web Voice & Chat Live"
             />
+
+            {onOpenAiReceptionist && (
+              <Button
+                variant="outline"
+                onClick={onOpenAiReceptionist}
+                className="w-full flex items-center justify-center gap-2 border-[#C99A38] text-[#082447] bg-[#FFFDF7]"
+              >
+                <Bot className="w-4 h-4 text-[#C99A38]" aria-hidden="true" />
+                <span>Launch AI Receptionist (Voice &amp; Chat)</span>
+              </Button>
+            )}
 
             <div className="space-y-2.5 pt-2">
               <a
