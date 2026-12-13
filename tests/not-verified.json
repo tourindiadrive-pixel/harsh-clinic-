@@ -1,0 +1,301 @@
+{
+  "passStage": "S18_CONTROLLED_STAGING_AND_RELEASE_READINESS",
+  "branch": "arena/7e8b9ef9-harsh-clinic",
+  "pr": "#1",
+  "status": "PASS_LOCAL_HARNESS_FAIL_CLOSED_PRODUCTION_GATES",
+  "totalGates": 18,
+  "verifiedGatesCount": 0,
+  "notVerifiedGatesCount": 18,
+  "gates": [
+    {
+      "gateId": "CATALOGUE",
+      "category": "Catalogue & Branch Scope",
+      "status": "NOT_VERIFIED",
+      "requiredEnvVars": [
+        "POSTGRES_DSN",
+        "REDIS_URL",
+        "FASTAPI_CATALOGUE_CACHE_TTL_SECONDS"
+      ],
+      "requiredSecrets": [
+        "DB_PASSWORD",
+        "REDIS_AUTH_TOKEN"
+      ],
+      "verificationCommands": [
+        "pytest backend/tests/test_catalogue.py",
+        "curl -H 'Authorization: Bearer $STAGING_TOKEN' https://staging.precure.healthcare/api/v1/catalogue"
+      ],
+      "passFailCriteria": "Branch-aware catalogue returns Jhotwara and Vaishali Nagar items with correct outsourced flags and zero public cache poisoning. Unverified PFT blocked until equipment calibrated."
+    },
+    {
+      "gateId": "T18",
+      "category": "Legacy PATHLAB Migration",
+      "status": "NOT_VERIFIED",
+      "requiredEnvVars": [
+        "MIGRATION_SOURCE_DB_DSN",
+        "POSTGRES_DSN"
+      ],
+      "requiredSecrets": [
+        "LEGACY_DB_SECRET_KEY"
+      ],
+      "verificationCommands": [
+        "python -m backend.migrations.legacy_import --verify-counts",
+        "pytest backend/tests/test_migration.py"
+      ],
+      "passFailCriteria": "All legacy patient IDs, report URLs, and financial balances match between source export and PostgreSQL target without data truncation."
+    },
+    {
+      "gateId": "T02",
+      "category": "Cashfree Payment Hold Expiry",
+      "status": "NOT_VERIFIED",
+      "requiredEnvVars": [
+        "CASHFREE_CLIENT_ID",
+        "CASHFREE_ENVIRONMENT"
+      ],
+      "requiredSecrets": [
+        "CASHFREE_CLIENT_SECRET"
+      ],
+      "verificationCommands": [
+        "pytest backend/tests/test_payments.py -k test_hold_expired"
+      ],
+      "passFailCriteria": "Payment attempts after 300s hold expiry are rejected with 409, slot capacity is preserved, and transaction routes to refund reconciliation."
+    },
+    {
+      "gateId": "T03",
+      "category": "Webhook Replay & Signature",
+      "status": "NOT_VERIFIED",
+      "requiredEnvVars": [
+        "CASHFREE_WEBHOOK_SECRET"
+      ],
+      "requiredSecrets": [
+        "CASHFREE_WEBHOOK_SIGNING_KEY"
+      ],
+      "verificationCommands": [
+        "pytest backend/tests/test_webhooks.py -k test_signature_replay"
+      ],
+      "passFailCriteria": "Invalid signatures and replayed webhook event IDs are rejected instantly; valid events produce exactly one ledger state transition."
+    },
+    {
+      "gateId": "T05",
+      "category": "Doctor Unavailability Mutual Exclusion",
+      "status": "NOT_VERIFIED",
+      "requiredEnvVars": [
+        "POSTGRES_DSN"
+      ],
+      "requiredSecrets": [
+        "DB_PASSWORD"
+      ],
+      "verificationCommands": [
+        "pytest backend/tests/test_pessimistic_lock.py -k test_doctor_unavailable"
+      ],
+      "passFailCriteria": "Pessimistic row locks ensure competing reschedule and refund requests on unvailable doctor slots are mutually exclusive."
+    },
+    {
+      "gateId": "T11",
+      "category": "Invoice Split Tender & Paise Arithmetic",
+      "status": "NOT_VERIFIED",
+      "requiredEnvVars": [
+        "POSTGRES_DSN"
+      ],
+      "requiredSecrets": [
+        "DB_PASSWORD"
+      ],
+      "verificationCommands": [
+        "pytest backend/tests/test_invoices.py -k test_split_tender"
+      ],
+      "passFailCriteria": "Split cash/UPI payments and partial refunds maintain exact integer paise arithmetic with zero floating-point rounding discrepancies."
+    },
+    {
+      "gateId": "T07",
+      "category": "Atomic Call Next Queue Lock",
+      "status": "NOT_VERIFIED",
+      "requiredEnvVars": [
+        "POSTGRES_DSN"
+      ],
+      "requiredSecrets": [
+        "DB_PASSWORD"
+      ],
+      "verificationCommands": [
+        "pytest backend/tests/test_queue.py -k test_atomic_call_next"
+      ],
+      "passFailCriteria": "Double-clicking Call Next executes under transactional row lock, producing exactly one token transition and a unique non-reusable token."
+    },
+    {
+      "gateId": "QR",
+      "category": "Queue Token Sequencing & Ahead Count",
+      "status": "NOT_VERIFIED",
+      "requiredEnvVars": [
+        "POSTGRES_DSN"
+      ],
+      "requiredSecrets": [
+        "DB_PASSWORD"
+      ],
+      "verificationCommands": [
+        "pytest backend/tests/test_queue.py -k test_patients_ahead"
+      ],
+      "passFailCriteria": "Actual patients ahead count reflects real-time status in queue (ignoring arithmetic gaps), and public display strips all PHI."
+    },
+    {
+      "gateId": "SSE",
+      "category": "Live Queue SSE Stream",
+      "status": "NOT_VERIFIED",
+      "requiredEnvVars": [
+        "REDIS_URL",
+        "SSE_HEARTBEAT_SECONDS"
+      ],
+      "requiredSecrets": [
+        "REDIS_AUTH_TOKEN"
+      ],
+      "verificationCommands": [
+        "pytest backend/tests/test_sse.py"
+      ],
+      "passFailCriteria": "SSE stream replays missed events via Last-Event-ID and handles disconnections gracefully with authorized snapshot recovery."
+    },
+    {
+      "gateId": "T09",
+      "category": "Device Session & Inactivity Expiry",
+      "status": "NOT_VERIFIED",
+      "requiredEnvVars": [
+        "JWT_SECRET",
+        "SESSION_MAX_ACTIVE_DEVICES",
+        "SESSION_INACTIVITY_DAYS"
+      ],
+      "requiredSecrets": [
+        "JWT_SIGNING_SECRET"
+      ],
+      "verificationCommands": [
+        "pytest backend/tests/test_auth.py -k test_device_limit_and_inactivity"
+      ],
+      "passFailCriteria": "Third device login transactionally revokes oldest session; 30-day inactivity expires tokens; disabled accounts are revoked immediately."
+    },
+    {
+      "gateId": "T10",
+      "category": "Private Storage & IDOR Guard",
+      "status": "NOT_VERIFIED",
+      "requiredEnvVars": [
+        "STORAGE_BUCKET_NAME",
+        "SIGNED_URL_EXPIRY_SECONDS"
+      ],
+      "requiredSecrets": [
+        "AWS_SECRET_ACCESS_KEY"
+      ],
+      "verificationCommands": [
+        "pytest backend/tests/test_security.py -k test_idor_report_download"
+      ],
+      "passFailCriteria": "Unauthorized report download attempts across family or branch boundaries fail with 403; signed URLs expire strictly after configured TTL."
+    },
+    {
+      "gateId": "T13",
+      "category": "Feedback Moderation & Completed Visit Gate",
+      "status": "NOT_VERIFIED",
+      "requiredEnvVars": [
+        "POSTGRES_DSN"
+      ],
+      "requiredSecrets": [
+        "DB_PASSWORD"
+      ],
+      "verificationCommands": [
+        "pytest backend/tests/test_feedback.py"
+      ],
+      "passFailCriteria": "Reviews on non-completed visits are blocked; moderation filters privacy/abuse only (never positive-only filtering)."
+    },
+    {
+      "gateId": "T14",
+      "category": "Worker Lease Crash Recovery",
+      "status": "NOT_VERIFIED",
+      "requiredEnvVars": [
+        "REDIS_URL",
+        "CELERY_BROKER_URL"
+      ],
+      "requiredSecrets": [
+        "WORKER_ENCRYPTION_KEY"
+      ],
+      "verificationCommands": [
+        "pytest backend/tests/test_workers.py -k test_lease_recovery"
+      ],
+      "passFailCriteria": "Worker crashes during notification dispatch release expired task leases; outbox dead-letter queues prevent duplicate logical dispatches."
+    },
+    {
+      "gateId": "T20",
+      "category": "Reminders, Delay & 30-Day Recall",
+      "status": "NOT_VERIFIED",
+      "requiredEnvVars": [
+        "BREVO_API_KEY",
+        "META_WHATSAPP_TOKEN"
+      ],
+      "requiredSecrets": [
+        "BREVO_SECRET",
+        "WHATSAPP_SECRET"
+      ],
+      "verificationCommands": [
+        "pytest backend/tests/test_notifications.py"
+      ],
+      "passFailCriteria": "60/30-min reminders respect timezone and consent; delay notifications require owner-configured threshold; 30-day recall requires active patient consent."
+    },
+    {
+      "gateId": "T16",
+      "category": "AI Agent & MCP Tool Gateway RBAC",
+      "status": "NOT_VERIFIED",
+      "requiredEnvVars": [
+        "GEMINI_API_KEY",
+        "MCP_GATEWAY_SECRET"
+      ],
+      "requiredSecrets": [
+        "GEMINI_MODEL_SECRET"
+      ],
+      "verificationCommands": [
+        "pytest backend/tests/test_mcp_gateway.py"
+      ],
+      "passFailCriteria": "MCP gateway enforces strict input schemas, authenticated user identity, role permissions, and rejects prompt injection or direct SQL execution."
+    },
+    {
+      "gateId": "BILLING",
+      "category": "Corporate Billing & Tax Approval",
+      "status": "NOT_VERIFIED",
+      "requiredEnvVars": [
+        "ACCOUNTANT_TAX_APPROVAL_RECORDED",
+        "DEFAULT_GST_RATE_BASIS_POINTS"
+      ],
+      "requiredSecrets": [
+        "TAX_SIGNING_KEY"
+      ],
+      "verificationCommands": [
+        "pytest backend/tests/test_billing.py"
+      ],
+      "passFailCriteria": "Corporate billing and tax calculations remain blocked until accountant approval is recorded; blank GST rates require explicit basis points."
+    },
+    {
+      "gateId": "LOAD",
+      "category": "Load & Concurrency Performance",
+      "status": "NOT_VERIFIED",
+      "requiredEnvVars": [
+        "POSTGRES_POOL_SIZE",
+        "LOCUST_TARGET_URL"
+      ],
+      "requiredSecrets": [
+        "STAGING_LOAD_API_KEY"
+      ],
+      "verificationCommands": [
+        "locust -f load_tests/locustfile.py --headless -u 100 -r 10 --run-time 5m"
+      ],
+      "passFailCriteria": "Database connection pool handles 100 concurrent users without saturation; query plans utilize proper indexes; rate limiters return 429."
+    },
+    {
+      "gateId": "RELEASE",
+      "category": "Staging Smoke, Migration & Rollback Drill",
+      "status": "NOT_VERIFIED",
+      "requiredEnvVars": [
+        "STAGING_DATABASE_URL",
+        "RENDER_API_KEY"
+      ],
+      "requiredSecrets": [
+        "RENDER_DEPLOY_HOOK_SECRET"
+      ],
+      "verificationCommands": [
+        "alembic upgrade head",
+        "pytest backend/tests/test_smoke.py",
+        "pg_dump -U precure precure_staging > backup.sql && psql -U precure precure_staging < backup.sql"
+      ],
+      "passFailCriteria": "Alembic migrations apply cleanly on staging; smoke tests pass 100%; managed DB backup/restore and rollback drill complete successfully."
+    }
+  ]
+}
